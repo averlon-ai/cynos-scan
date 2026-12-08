@@ -1,5 +1,23 @@
 # Changelog
 
+## 0.3.3 - 2026-12-09
+
+### Added
+
+- `cynos scan` scans a checkout with uncommitted or untracked files as its working tree. Such a scan used to run to the end and then fail with "CLI scan revision does not match the requested checkout commit". A note before the scan says the working tree is reviewed; `--format json` gives `scannedSha: null` and the tree's `snapshotDigest`; `scans list` shows it as `@ working tree <hash>`; and `--since-last-scan` does not count it, since it is no commit. `--diff` still scans the committed change. Engine callers opt in with `ScanConfig.acceptsWorkingTree`; without it, a full scan of a checkout with uncommitted changes is refused before anything starts.
+- In an interactive terminal, cynos offers a newer version before the command runs: update now (through the package manager that installed it, after which the new version runs the same command), skip until tomorrow, or skip until the next version. Where nobody can answer (`--quiet`, `--json` or `--format json`, stdin not a terminal, npx or a project install), the one-line notice after the command stays. `CI`, `CYNOS_NO_UPDATE_NOTICE` and `NO_UPDATE_NOTIFIER` turn both off. Each package now keeps its own update-check cache, so the first run after upgrading checks again.
+
+### Changed
+
+- A scan that names no model uses `openai/gpt-6.1-sol` (was `deepseek/deepseek-v4-pro-0813`). Set `CYNOS_SCAN_MODEL` to choose another.
+- The scan's threat model now accounts for the repository's security files. The architecture review starts from a map of the files with a security label or architecture role and the project's own documentation, then reviews, in rounds, the files no session has opened yet, until a round changes little. Every file that decides access or runs code reaches a helper. Attackers are described by what they hold and lack, and the controls the threat model names are given to helpers as untested.
+- A scan with a knowledge base splits its work into up to 16 investigation packets (was 8) and runs up to 20 helpers at once (was 12).
+- Every Codex session a scan starts asks Cynos to give the model back its own earlier reasoning, and starts without the web search tool.
+
+### Fixed
+
+- A scan of a checkout with no commit no longer uses the knowledge-base cache. It failed to save one, later scans then silently saved nothing, and a restore could pick another repository's cache. Such a scan now builds its knowledge base every time, and says so before it starts.
+
 ## 0.3.2 - 2026-11-26
 
 ### Added

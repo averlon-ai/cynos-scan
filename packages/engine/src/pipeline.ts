@@ -55,7 +55,7 @@ import {
   RUN_PROMPT_FILE,
   type ScanLayout,
 } from './layout';
-import { runCommand, type ProcessRegistry } from './processes';
+import { runCommand, type ProcessRegistry, type Runner } from './processes';
 import { phase, say, skipped, type ScanEvent, type ScanStep } from './progress';
 import {
   promptVariables,
@@ -66,7 +66,14 @@ import {
   type RunPrompt,
 } from './prompt-template';
 import { validateReports, validateSarif, type ValidatedReports } from './reports';
-import { classify, cliEstimatedCost, severityCounts, type Outcome } from './results';
+import {
+  classify,
+  cliEstimatedCost,
+  scannedTarget,
+  severityCounts,
+  type Outcome,
+  type ScannedTarget,
+} from './results';
 import { createRuntime, type RuntimeCommand, type RuntimeName, type ScanRuntime } from './runtime';
 import type { HostPaths } from './runtime/docker';
 import { PREFLIGHT_KEY, scanReachesScanning, stderrTail } from './sandbox';
@@ -98,6 +105,7 @@ export type ScanSettings = Pick<
   | 'judge'
   | 'taskRouting'
   | 'baseUrl'
+  | 'session'
 >;
 
 /** What to scan, where, on which runtime, and with which keys. */
@@ -132,8 +140,15 @@ export interface ScanConfig extends ScanSettings {
   assets?: string;
   /** Every container's or tracked process's name starts with it. */
   runName: string;
-  /** The commit the checkout is at; the scan must record scanning it. */
+  /** The commit the checkout is at, or '' when it has none; the scan must record scanning it. */
   scannedSha: string;
+  /**
+   * A checkout with uncommitted changes may be scanned as its working tree (the CLI): upstream
+   * records the commit it is at and the digest of what it reviewed, and the scan completes as a
+   * scan of that snapshot. Unset, such a scan fails, as upstream's action fails it: the action
+   * reports against the commit.
+   */
+  acceptsWorkingTree?: boolean;
   /** A diff's --knowledge-base: a repository-relative threat-model file, or empty. */
   knowledgeBase: string;
   /** A full scan's: the repository's own threat model (repository-relative), when it keeps one. */
@@ -185,7 +200,9 @@ export interface ScanIO {
   processes?: ProcessRegistry;
   /**
    * Carries the knowledge-base cache between scans; none means no cache. The scan works in
-   * <stage>/knowledge-base-cache, which the store fills and saves.
+   * <stage>/knowledge-base-cache, which the store fills and saves. A run with no scannedSha leaves
+   * it unused, and one with uncommitted changes only reads it: its snapshots are commits'
+   * (knowledgeBaseCache).
    */
   knowledgeBaseStore?: KnowledgeBaseStore;
   /** Called once the outcome is known, before the reports are checked (the action sets its outputs). */
@@ -201,6 +218,8 @@ export interface ScannedRun {
   /** The CLI's own estimate; undefined means unavailable, not zero (an unpriced model). */
   estimatedCost: number | undefined;
   counts: Record<Severity, number> | undefined;
+  /** What upstream recorded scanning: a commit, or a working tree's snapshot; undefined without a manifest. */
+  target: ScannedTarget | undefined;
 }
 
 export interface ScanResult extends ScannedRun {
@@ -355,6 +374,7 @@ export async function scanCheckout(config: ScanConfig, io: ScanIO): Promise<Scan
   requireEffort(config.effort);
   const keys = requireKeys(config);
   checkHypothesisPackets(config);
+  requireCommittedCheckout(config);
   const inputs = readScanInputs(config);
   const runtime = scanRuntime(config, io);
   const { layout, versions } = await phase(io, 'stage', () => stageRun(config, runtime, keys, io));
@@ -384,6 +404,31 @@ export function requireKeys(config: ScanConfig): Keys {
   const buildsBase = callsModel && config.buildKnowledgeBase !== false;
   if (callsModel && !cynos) throw new Error('A scan that calls the model needs the cynos key.');
   return { cynos, callsModel, buildsBase, all: [cynos] };
+}
+
+/**
+ * A full scan by a caller that takes only a commit's scan (the action, a benchmark) needs a
+ * checkout without uncommitted changes, checked before anything is touched.
+ *
+ * upstream records a dirty checkout's scan as its working tree (git_worktree), which classify
+ * refuses for such a caller: the scan would run to the end only to fail as "CLI scan revision
+ * does not match the requested checkout commit". In CI the changes are usually an earlier step's
+ * output that .gitignore does not cover. A diff is left alone: upstream scans its committed change
+ * and records the head commit, dirty or not.
+ *
+ * The check runs before upstream, so it repeats upstream's own content test
+ * (hasUncommittedChanges): were they to disagree, a checkout we call dirty and upstream clean would
+ * be refused here although its scan would have completed. A test runs upstream's test beside ours.
+ */
+export function requireCommittedCheckout(
+  config: Pick<ScanConfig, 'kind' | 'project' | 'scannedSha' | 'acceptsWorkingTree'>,
+  run: Runner = runCommand
+): void {
+  if (config.kind !== 'full' || !config.scannedSha || config.acceptsWorkingTree) return;
+  if (hasUncommittedChanges(config.project, run))
+    throw new Error(
+      'The checkout has uncommitted changes, so upstream would scan its working tree, not the commit, and this scan reports against the commit: commit, stash or ignore the changes (git status lists them).'
+    );
 }
 
 /**
@@ -615,12 +660,11 @@ async function buildKnowledge(
   io: ScanIO
 ): Promise<Knowledge> {
   stopped(io);
-  const store = io.knowledgeBaseStore;
-  const cacheDir = store ? join(config.stage, KNOWLEDGE_BASE_CACHE_DIR) : undefined;
+  if (config.kind === 'diff') return buildDiffKnowledge(config, layout, runtime, keys, io);
+
+  const { store, cacheDir, saves } = knowledgeBaseCache(config, io);
   const work = join(config.stage, KNOWLEDGE_BASE_DIR);
   const kbLog = (message: string): void => io.log(`knowledge base: ${redact(message, keys.all)}`);
-
-  if (config.kind === 'diff') return buildDiffKnowledge(config, layout, runtime, keys, io);
 
   // A full scan builds it: graph, labels, review, packets, briefs.
   io.log(
@@ -654,6 +698,7 @@ async function buildKnowledge(
         ...(cacheDir ? { cacheDir } : {}),
         ...(config.threatModelPath ? { threatModelPath: config.threatModelPath } : {}),
         ...(config.baseUrl ? { baseUrl: config.baseUrl } : {}),
+        ...(config.session ? { session: config.session } : {}),
         ...(io.signal ? { signal: io.signal } : {}),
         maxHypothesisPackets: config.maxHypothesisPackets ?? DEFAULT_HYPOTHESIS_PACKETS,
       },
@@ -678,9 +723,101 @@ async function buildKnowledge(
         reasoning_output_tokens: 0,
       },
     });
-  if (store && cacheDir)
+  if (store && cacheDir && saves)
     await saveKnowledgeBase(store, cacheDir, config.scannedSha, restored, keys, io);
   return { summary, diffThreatModel: undefined };
+}
+
+/**
+ * The caller's knowledge-base store and the stage's working copy it fills, when this run can use
+ * one, and whether the run saves it.
+ *
+ * A snapshot is the knowledge base of one commit, keyed by it (store.ts), and two checkouts do not
+ * fit that:
+ *
+ *   no commit             a directory that is not a git repository, or a `git init` with nothing
+ *                         committed, which upstream scans as files (scannedSha ''): it builds from
+ *                         nothing and keeps nothing; an empty key would name the local store's own
+ *                         v1/, not a snapshot in it
+ *   uncommitted changes   the build reads the working tree, not the commit: it starts from a
+ *                         commit's snapshot (its answers are keyed by content, so the changed files
+ *                         are asked again) and saves nothing, or the commit's snapshot would hold
+ *                         a review of files the commit does not have
+ *
+ * This is the one place that decides it; the stores take every key as a commit.
+ */
+export function knowledgeBaseCache(
+  config: ScanConfig,
+  io: ScanIO
+): { store?: KnowledgeBaseStore; cacheDir?: string; saves?: boolean } {
+  if (!io.knowledgeBaseStore) return {};
+  if (!config.scannedSha) {
+    io.log(
+      'The knowledge-base cache is not used: the checkout has no commit to key a snapshot by.'
+    );
+    return {};
+  }
+  const saves = !hasUncommittedChanges(config.project);
+  if (!saves)
+    io.log(
+      "The knowledge-base cache is read but not saved: the checkout has uncommitted changes, and a snapshot is a commit's."
+    );
+  return {
+    store: io.knowledgeBaseStore,
+    cacheDir: join(config.stage, KNOWLEDGE_BASE_CACHE_DIR),
+    saves,
+  };
+}
+
+/**
+ * Whether upstream will scan this checkout as a working tree rather than its commit.
+ *
+ * upstream's workbench decides by content (workbench_target.py,
+ * worktree_content_digest_for_context): the checkout is clean when the working tree's diff from
+ * HEAD and its untracked, not ignored files are both empty, within the scanned directory, less
+ * any `.svn` directories. `git status` is not that test, and the two differ where it matters:
+ *
+ *   a staged edit restored in the working file    status lists it; the working tree equals HEAD
+ *   an edit outside the scanned directory         status lists it; upstream does not look there
+ *
+ * So the check is upstream's two queries, with the project directory as the pathspec, run as
+ * upstream runs them: repository-local config is not trusted, so fsmonitor, which may name a hook,
+ * is off (this runs on the host, before any container). A query git cannot answer is an error,
+ * as it is for upstream, not a clean checkout.
+ */
+export function hasUncommittedChanges(project: string, run: Runner = runCommand): boolean {
+  const pathspecs = ['.', ':(top,glob,exclude)**/.svn', ':(top,glob,exclude)**/.svn/**'];
+  const git = (...args: string[]) =>
+    run('git', [
+      '-c',
+      'core.fsmonitor=false',
+      '-C',
+      project,
+      '--no-literal-pathspecs',
+      ...args,
+      '--',
+      ...pathspecs,
+    ]);
+  const failed = (query: string, stderr: string): Error =>
+    new Error(
+      `git could not tell whether ${project} has uncommitted changes (${query}): ${stderr.trim() || 'no message'}`
+    );
+  // 1. A tracked file whose working copy differs from HEAD: exit 1; 0 is none.
+  const diff = git(
+    'diff',
+    '--quiet',
+    '--no-ext-diff',
+    '--no-textconv',
+    '--ignore-submodules=none',
+    'HEAD'
+  );
+  if (diff.status === 1) return true;
+  if (diff.status !== 0) throw failed('git diff', diff.stderr);
+  // 2. An untracked file that is not ignored. NUL-separated, as upstream lists them: any output
+  // is a file, a name of spaces included.
+  const untracked = git('ls-files', '--others', '--exclude-standard', '-z');
+  if (untracked.status !== 0) throw failed('git ls-files', untracked.stderr);
+  return untracked.stdout !== '';
 }
 
 /**
@@ -725,8 +862,7 @@ async function buildDiffKnowledge(
   keys: Keys,
   io: ScanIO
 ): Promise<Knowledge> {
-  const store = io.knowledgeBaseStore;
-  const cacheDir = store ? join(config.stage, KNOWLEDGE_BASE_CACHE_DIR) : undefined;
+  const { store, cacheDir, saves } = knowledgeBaseCache(config, io);
   const kbLog = (message: string): void => io.log(`knowledge base: ${redact(message, keys.all)}`);
   // The base's snapshot first, but only an ancestor's: a base outside HEAD's history (--diff
   // origin/main once main moved past the branch) has a review the diff cannot update, and preferring
@@ -763,6 +899,7 @@ async function buildDiffKnowledge(
     // Read only when the build reviews the whole repository itself, as a full build reads it.
     ...(config.threatModelPath ? { threatModelPath: config.threatModelPath } : {}),
     ...(config.baseUrl ? { baseUrl: config.baseUrl } : {}),
+    ...(config.session ? { session: config.session } : {}),
     ...(io.signal ? { signal: io.signal } : {}),
   };
   let diff: DiffKnowledgeBaseSummary;
@@ -789,7 +926,7 @@ async function buildDiffKnowledge(
     });
   const tm = diff.threat_model;
   // A threat model built for this diff is kept, as HEAD's snapshot; a reused one is already stored.
-  if (store && cacheDir && tm.from.source === 'built')
+  if (store && cacheDir && saves && tm.from.source === 'built')
     await saveKnowledgeBase(store, cacheDir, config.scannedSha, restored, keys, io);
   return {
     summary: undefined,
@@ -850,6 +987,7 @@ export function scanOptions(
     taskRouting: config.taskRouting,
     interactive: config.interactive,
     ...(config.baseUrl ? { baseUrl: config.baseUrl } : {}),
+    ...(config.session ? { session: config.session } : {}),
   };
 }
 
@@ -922,8 +1060,10 @@ async function runUpstreamScan(
     reports.findingsProblem,
     stderr,
     config.scannedSha,
-    config.dryRun
+    config.dryRun,
+    config.acceptsWorkingTree ?? false
   );
+  const target = scannedTarget(result);
   const counts = outcome.scanStatus === 'completed' ? severityCounts(findings) : undefined;
   const runJson: JsonObject = {
     ...config.runRecord,
@@ -934,6 +1074,7 @@ async function runUpstreamScan(
     scan_inputs: scanInputsRecord(inputs),
     diff_threat_model: config.kind === 'diff' ? (knowledge.diffThreatModel ?? null) : undefined,
     scanned_sha: config.scannedSha,
+    snapshot_digest: target?.snapshotDigest || null,
     scan_dir: layout.scanDir,
     outcome,
     exit_code: scannerRun.exitCode,
@@ -944,7 +1085,7 @@ async function runUpstreamScan(
     command: command.argv,
   };
   writeFileSync(join(config.stage, 'run.json'), `${JSON.stringify(runJson, null, 2)}\n`);
-  const scanned: ScannedRun = { outcome, scannerRun, estimatedCost, counts };
+  const scanned: ScannedRun = { outcome, scannerRun, estimatedCost, counts, target };
   io.scanned?.(scanned);
   return { scanned, layout, reports, result, knowledge, runJson };
 }

@@ -38,6 +38,7 @@ import type { FunctionNode } from './code-graph';
 import { DIFF_BASELINE, valueEdge, type Change, type DiffPacket, type FunctionPaths } from './diff';
 import { PRODUCT_KINDS, type FileRow } from './inventory';
 import { noul } from './jev';
+import { decidesAccess } from './labels';
 import type { Entry, SecretWindow } from './plan';
 
 /** The hunks one brief prints; a larger change is named, to read from the checkout. */
@@ -102,7 +103,7 @@ function fileLabels(path: string, shared: Shared): string[] {
   return [
     shared.input.entryFiles.has(path) ? `entry:${shared.input.entryFiles.get(path)}` : '',
     noul(a, 'untrusted_input') >= 0.5 ? 'input' : '',
-    noul(a, 'access_control') >= 0.5 ? 'access-control' : '',
+    decidesAccess(a) ? 'access-control' : '',
     ...[...(shared.sinkFiles.get(path) ?? [])].map(k => `sink:${k}`),
   ].filter(Boolean);
 }

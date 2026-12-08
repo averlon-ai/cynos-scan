@@ -7,7 +7,8 @@
  *            --no-color, CYNOS_LOG_LEVEL) set up the terminal and upstream's log level first
  *   errors   every failure becomes upstream's exit code (exit-codes.ts): a line on stderr with
  *            the fix, and the error on stdout too when the command's output is JSON
- *   notice   the update notice, after the command's own output (update/notice.ts)
+ *   update   a newer cynos is offered before the command (update/prompt.ts); where nobody can
+ *            answer a prompt, a one-line notice after the command's own output (update/notice.ts)
  */
 import { CommanderError } from 'commander';
 import { CYNOS_KEY_VARIABLE, takeEnvKey } from './auth/keys';
@@ -17,10 +18,18 @@ import { redact } from './local-io';
 import { buildProgram, commandManifest } from './program';
 import { upstreamLogLevel } from './settings';
 import { createTerminal } from './terminal';
-import { noticeAllowed, prepareNotice } from './update/notice';
+import { noticeAllowed, pendingUpdate, updateNotice } from './update/notice';
+import { offerUpdate } from './update/prompt';
 
-/** Commands after which no update notice is printed: their output is code, or the update itself. */
+/** Commands that announce no update: their output is code, or the update itself. */
 const NO_NOTICE = new Set(['update', 'completion', 'help']);
+
+/** Thrown from the preAction hook when the updated copy ran the command: its exit code. */
+class RanByNewCopy extends Error {
+  constructor(readonly code: number) {
+    super('The updated cynos ran the command.');
+  }
+}
 
 export async function run(argv: string[], env: NodeJS.ProcessEnv = process.env): Promise<number> {
   const ctx = createContext(env);
@@ -42,8 +51,24 @@ export async function run(argv: string[], env: NodeJS.ProcessEnv = process.env):
     return EXIT.ok;
   }
 
-  // 3. The global flags, before the command's action runs.
-  program.hook('preAction', () => {
+  // 3. A newer version known from an earlier check, and a background check started when due.
+  const commandName = argv.find(arg => !arg.startsWith('-'));
+  const update =
+    commandName &&
+    !NO_NOTICE.has(commandName) &&
+    noticeAllowed({
+      env,
+      stdoutIsTTY: Boolean(process.stdout.isTTY),
+      stderrIsTTY: Boolean(process.stderr.isTTY),
+    })
+      ? pendingUpdate(ctx.cacheDir)
+      : undefined;
+  let offered = false;
+
+  // 4. Before the command's action: the global flags, then the update prompt where it can be
+  // answered. --quiet asks for no output but warnings and errors, and output for a program
+  // (--json, --format json) must not hang on a question, so neither gets the prompt.
+  program.hook('preAction', async (_program, actionCommand) => {
     const options = program.opts<{ quiet?: boolean; verbose?: boolean; color?: boolean }>();
     ctx.terminal = createTerminal({
       env,
@@ -53,20 +78,13 @@ export async function run(argv: string[], env: NodeJS.ProcessEnv = process.env):
     });
     const level = upstreamLogLevel(env, Boolean(options.verbose));
     if (level) env['CODEX_SECURITY_LOG_LEVEL'] = level;
+    if (!update || !ctx.terminal.canPrompt || ctx.terminal.quiet) return;
+    if (outputForPrograms(actionCommand.opts())) return;
+    offered = true; // a prompt cancelled with Ctrl-C was seen all the same
+    const offer = await offerUpdate(ctx, update, argv);
+    offered = offer.asked;
+    if (offer.code !== undefined) throw new RanByNewCopy(offer.code);
   });
-
-  // 4. The update check starts now; its notice prints after the command.
-  const commandName = argv.find(arg => !arg.startsWith('-'));
-  const notice =
-    commandName &&
-    !NO_NOTICE.has(commandName) &&
-    noticeAllowed({
-      env,
-      stdoutIsTTY: Boolean(process.stdout.isTTY),
-      stderrIsTTY: Boolean(process.stderr.isTTY),
-    })
-      ? prepareNotice(ctx.cacheDir)
-      : undefined;
 
   // 5. The command.
   let code: number;
@@ -75,10 +93,20 @@ export async function run(argv: string[], env: NodeJS.ProcessEnv = process.env):
     await program.parseAsync(argv, { from: 'user' });
     code = typeof process.exitCode === 'number' ? process.exitCode : EXIT.ok;
   } catch (error) {
+    if (error instanceof RanByNewCopy) return error.code;
     code = reportError(ctx, error);
   }
-  if (notice) ctx.terminal.info(`\n${ctx.terminal.c.yellow(notice)}`);
+
+  // 6. An update nobody was asked about: a notice after the command's own output.
+  if (update && !offered) ctx.terminal.info(`\n${ctx.terminal.c.yellow(updateNotice(update))}`);
   return code;
+}
+
+/** The command was asked for output a program reads: --json, or a --format other than pretty. */
+export function outputForPrograms(options: { json?: unknown; format?: unknown }): boolean {
+  return (
+    Boolean(options.json) || (typeof options.format === 'string' && options.format !== 'pretty')
+  );
 }
 
 /** The failure on stderr (and stdout for JSON output); returns its exit code. */

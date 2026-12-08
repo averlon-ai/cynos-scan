@@ -20,6 +20,9 @@ import {
   KNOWLEDGE_BASE_MODEL,
   MODEL_CONTEXT_WINDOW,
   PROVIDER_ID,
+  sessionHeaderPairs,
+  sessionOverrides,
+  type SessionSwitches,
   TASK_ROUTE_HEADER,
 } from './constants';
 import { MODEL_CATALOG_FILE } from './layout';
@@ -67,12 +70,14 @@ export interface ScanOptions {
    * upstream has no flag for them (scan-inputs.ts).
    */
   falsePositives: boolean;
-  /** cynos's quality judge for the scan's turns: on unless `cynos-judge: off`. */
+  /** cynos's quality judge for the scan's turns: cynos's own choice unless `cynos-judge: off`. */
   judge: boolean;
   /** cynos's task routing for the scan's turns: on unless `cynos-task-routing: off`. */
   taskRouting: boolean;
   /** The cynos endpoint; BASE_URL unless a benchmark gives its own gateway. */
   baseUrl?: string;
+  /** Experimental switches for the scan's Codex sessions; none unless the caller sets them. */
+  session?: SessionSwitches;
   /**
    * upstream draws its own dashboard on the terminal (no --headless, no --json); the outcome is
    * read from the scan dir afterwards.
@@ -84,19 +89,20 @@ export interface ScanOptions {
 export type RunKind = 'scan' | 'preflight';
 
 /**
- * The cynos endpoint as stock Codex configuration. Its HTTP headers switch the quality judge (see
- * JUDGE_HEADER), and task routing when it is off; Codex sends them on every model call, the
- * helpers' included.
+ * The cynos endpoint as stock Codex configuration. Its HTTP headers switch the quality judge and
+ * task routing off when the scan asks for that, and ask for a session's thinking to be forwarded
+ * (sessionHeaderPairs); Codex sends them on every model call, the helpers' included.
  */
 export function providerOverrides(
-  gateway: Pick<ScanOptions, 'judge' | 'taskRouting' | 'baseUrl'> = {
+  gateway: Pick<ScanOptions, 'judge' | 'taskRouting' | 'baseUrl' | 'session'> = {
     judge: true,
     taskRouting: true,
   }
 ): string[] {
   const pairs = [
-    `"${JUDGE_HEADER}"="${gateway.judge ? 'on' : 'off'}"`,
+    ...(gateway.judge ? [] : [`"${JUDGE_HEADER}"="off"`]),
     ...(gateway.taskRouting ? [] : [`"${TASK_ROUTE_HEADER}"="off"`]),
+    ...sessionHeaderPairs(gateway.session),
   ];
   const headers = `{${pairs.join(',')}}`;
   const table = `{name="cynos",base_url="${gateway.baseUrl ?? BASE_URL}",env_key="CODEX_API_KEY",wire_api="responses",http_headers=${headers}}`;
@@ -149,7 +155,11 @@ export function scanArguments(
   // The dry run never starts a model session; auto allows it without a key, as upstream does.
   else if (options.dryRun) args.push('--dry-run', '--auth', 'auto');
   else args.push('--auth', 'api-key');
-  const overrides = [...providerOverrides(options), ...codexOverrides(paths.modelCatalog)];
+  const overrides = [
+    ...providerOverrides(options),
+    ...codexOverrides(paths.modelCatalog),
+    ...sessionOverrides(options.session),
+  ];
   // Multi-agent v2 refuses the legacy agents.max_threads; this is its only thread cap.
   if (options.knowledgeBaseBuilt || options.helperContext)
     overrides.push(

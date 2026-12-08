@@ -43,9 +43,13 @@ function laptop(
 ): Partial<HostDeps> {
   return {
     run: runner({
-      'git -C /work/app rev-parse --is-inside-work-tree': { stdout: 'true\n' },
-      'git -C /work/app status --porcelain': { stdout: '' },
-      'git -C /work/app rev-parse --is-shallow-repository': { stdout: 'false\n' },
+      'git -c core.fsmonitor=false -C /work/app rev-parse --is-inside-work-tree': {
+        stdout: 'true\n',
+      },
+      'git -c core.fsmonitor=false -C /work/app status --porcelain': { stdout: '' },
+      'git -c core.fsmonitor=false -C /work/app rev-parse --is-shallow-repository': {
+        stdout: 'false\n',
+      },
       'git --version': { stdout: 'git version 2.44.0\n' },
       'python3 --version': { stdout: 'Python 3.12.1\n' },
       'python3 -I -c': { stdout: 'codex-security-python-ok\n' },
@@ -157,19 +161,29 @@ describe('checkHost for the native runtime', () => {
   it('warns about a dirty or shallow checkout, and fails one that is not git', async () => {
     const dirty = laptop(
       {},
-      { 'git -C /work/app status --porcelain': { stdout: ' M a.py\n?? b.py\n' } }
+      {
+        'git -c core.fsmonitor=false -C /work/app status --porcelain': {
+          stdout: ' M a.py\n?? b.py\n',
+        },
+      }
     );
     expect(byId(await checkHost(doctor, dirty))['checkout']?.detail).toContain(
       '2 uncommitted changes'
     );
     const shallow = laptop(
       {},
-      { 'git -C /work/app rev-parse --is-shallow-repository': { stdout: 'true\n' } }
+      {
+        'git -c core.fsmonitor=false -C /work/app rev-parse --is-shallow-repository': {
+          stdout: 'true\n',
+        },
+      }
     );
     expect(byId(await checkHost(doctor, shallow))['checkout']?.fix).toContain('--unshallow');
     const none = laptop(
       {},
-      { 'git -C /work/app rev-parse --is-inside-work-tree': { status: 128 } }
+      {
+        'git -c core.fsmonitor=false -C /work/app rev-parse --is-inside-work-tree': { status: 128 },
+      }
     );
     expect(byId(await checkHost(doctor, none))['checkout']?.status).toBe('fail');
   });
@@ -254,7 +268,9 @@ describe('checkHost for the native runtime', () => {
       laptop({
         run: runner(
           {
-            'git -C /work/app rev-parse --is-inside-work-tree': { stdout: 'true\n' },
+            'git -c core.fsmonitor=false -C /work/app rev-parse --is-inside-work-tree': {
+              stdout: 'true\n',
+            },
             python3: { stdout: 'codex-security-python-ok\n' },
             'git --version': { stdout: 'git 2' },
           },

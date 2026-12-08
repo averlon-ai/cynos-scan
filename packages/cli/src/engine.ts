@@ -82,12 +82,15 @@ export interface ScanConfig {
   project: string;
   runName: string;
   scannedSha: string;
+  /** A checkout with uncommitted changes is scanned as its working tree; the CLI always accepts it. */
+  acceptsWorkingTree?: boolean;
   /** A diff's repository-relative threat-model file, or empty. */
   knowledgeBase: string;
   /** false for CYNOS_SCAN_NO_KNOWLEDGE_BASE: a full scan on upstream's own threat model. */
   buildKnowledgeBase: boolean;
   /** CYNOS_SCAN_HYPOTHESES: the most hypothesis packets; unset for the engine's default. */
   maxHypothesisPackets?: number;
+  session?: { forwardReasoning?: boolean; webSearch?: boolean };
   cynosKey?: string;
   model: string;
   effort: string;
@@ -145,7 +148,11 @@ export interface ScanResult {
   /** A full scan's or a diff's summary, told apart by its `kind`. */
   knowledgeBase: Record<string, unknown> | undefined;
   diffThreatModel: Record<string, unknown> | undefined;
+  /** What upstream recorded scanning: a commit, or a working tree's snapshot (snapshotDigest). */
+  target?: { revision: string; snapshotDigest: string };
   usage: TokenUsage;
+  /** How upstream's run went: here, the helpers its lead started. */
+  scannerRun?: { helpers?: number };
   seconds: number;
   cost: { scan_usd: number | null; knowledge_base_usd: number | null };
   versions: Record<string, unknown>;
@@ -197,6 +204,14 @@ export interface RunFinish {
   error?: unknown;
   changedFiles?: number;
   productFiles?: number;
+  review?: {
+    trustBoundaries: number;
+    attackers: number;
+    rounds?: number;
+    stopped?: string;
+    refusedChanges?: number;
+  };
+  helpers?: number;
 }
 
 export interface TelemetryOptions {
@@ -234,6 +249,8 @@ export interface Engine {
   FIXABLE_CHECKS: readonly string[];
   resolveStateDir(env: NodeJS.ProcessEnv): string;
   resolveUpstream(): UpstreamInstall;
+  /** Whether upstream will scan the checkout as its working tree, by upstream's own content test. */
+  hasUncommittedChanges(project: string): boolean;
   LocalKnowledgeBaseStore: new (
     root: string,
     log?: (message: string) => void,

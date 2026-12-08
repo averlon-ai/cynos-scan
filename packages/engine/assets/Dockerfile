@@ -12,7 +12,7 @@
 # The base is the multi-arch index digest of node:24-bookworm-slim, so the same
 # pin builds natively on amd64 and arm64 runners and laptops. It is written in the
 # FROM line itself, where Dependabot can update it.
-FROM node:24-bookworm-slim@sha256:d6aa754f16b3197301076f047b5def2f02ea1dbbc2ca920407d46d7ec7f87b20
+FROM node:24-bookworm-slim@sha256:dc26ae92c9fb15cf6b1d63e20f0944b2efe0f115b20e00be48fb23fceb061c54
 
 ARG CODEX_SECURITY_VERSION=0.9.1
 ARG CODEX_SECURITY_SHA256=f36c9b5dd9bc8c91b772d4a208034f69daca8baadd60f0ced388e40d69eb21f0

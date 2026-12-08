@@ -107,6 +107,11 @@ Markdown report and the commands to see its findings again:
 cynos scans findings <scan id>
 ```
 
+A checkout with uncommitted changes (an edited file, or an untracked one that is not ignored) is
+scanned as its working tree: the results belong to that snapshot, named by its digest, not to the
+commit, so `--since-last-scan` does not count the scan, and the knowledge base it builds is not
+cached. Commit or stash first to scan the commit.
+
 ### Scan options
 
 ```bash

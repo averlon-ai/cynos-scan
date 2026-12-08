@@ -23,6 +23,7 @@
 export {
   containerNames,
   filesContaining,
+  hasUncommittedChanges,
   readScanInputs,
   redact,
   scanCheckout,
@@ -136,6 +137,7 @@ export {
   type PolicyStatus,
   type Report,
   type ReportStatus,
+  type ScannedTarget,
   type ScanStatus,
 } from './results';
 export { isFile, type ContainerRun, type ScannerRun, type Usage } from './scan-run';

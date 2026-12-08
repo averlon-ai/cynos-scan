@@ -22,6 +22,7 @@ import {
   scrubKeys,
   takeKey,
 } from '../bench/cli';
+import { DEFAULT_MODEL } from '../constants';
 
 const ASSETS = resolve(import.meta.dir, '../../assets');
 
@@ -44,7 +45,7 @@ describe('bench scan arguments', () => {
     );
     expect(args).toMatchObject({
       name: 'rv-1',
-      model: 'deepseek/deepseek-v4-pro-0813',
+      model: DEFAULT_MODEL,
       effort: 'xhigh',
       judge: true,
       routing: true,

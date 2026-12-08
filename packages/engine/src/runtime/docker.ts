@@ -56,6 +56,7 @@ import {
   KNOWLEDGE_BASE_INDEX,
   KNOWLEDGE_BASE_OUTPUT,
   PROFILE_SHA256,
+  type SessionSwitches,
 } from '../constants';
 import { AGENT_KEY_VARIABLE, agentExecArguments } from '../knowledge-base/architecture-agent';
 import type { CodeGraphPlan } from '../knowledge-base/code-graph';
@@ -373,6 +374,8 @@ export interface DockerAgentPlan extends Omit<ContainerPlan, 'workspace'> {
   modelCatalog?: string;
   /** The cynos endpoint; BASE_URL unless a benchmark gives its own gateway. */
   baseUrl?: string;
+  /** Experimental switches for the agent's Codex session; none unless the caller sets them. */
+  session?: SessionSwitches;
 }
 
 /** The agent's docker command (a new session, or `resume` of the last); the key goes in by name. */
@@ -407,7 +410,8 @@ export function agentCommand(plan: DockerAgentPlan, resume = false): string[] {
         ...(plan.modelCatalog ? { modelCatalog: C_MODEL_CATALOG } : {}),
       },
       plan.baseUrl,
-      resume
+      resume,
+      plan.session
     ),
   ];
 }
@@ -879,6 +883,7 @@ export class DockerRuntime implements ScanRuntime {
             cynosKey: plan.cynosKey,
             ...(plan.modelCatalog ? { modelCatalog: plan.modelCatalog } : {}),
             ...(plan.baseUrl ? { baseUrl: plan.baseUrl } : {}),
+            ...(plan.session ? { session: plan.session } : {}),
           },
           resume
         ),

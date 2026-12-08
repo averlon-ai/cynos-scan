@@ -8,6 +8,7 @@ import {
   pluginChanges,
   readAnswer,
   runDirs,
+  traceCalls,
   traceFolders,
 } from '../check-scan-traces.mjs';
 import { HELPER_CONTEXT_FILE, PLUGIN_DIR, RUN_PROMPT_FILE } from '../../packages/engine/src/layout';
@@ -202,6 +203,55 @@ describe('failedCalls', () => {
       record('event_msg', { type: 'task_started' }) + '\n'
     );
     expect(failedCalls(traceFolders(other))).toEqual({ calls: 0, failed: [] });
+    rmSync(other, { recursive: true, force: true });
+  });
+});
+
+describe('traceCalls', () => {
+  it("gives each exec cell's code and output, through the waits that end it", () => {
+    // A cell that yields is ended by a wait, whose call names only the cell: its code is exec's.
+    const other = mkdtempSync(join(tmpdir(), 'scan-traces-'));
+    const exec = (callId: string, code: string, output: string): string[] => [
+      record('response_item', {
+        type: 'custom_tool_call',
+        name: 'exec',
+        call_id: callId,
+        input: code,
+      }),
+      record('response_item', { type: 'custom_tool_call_output', call_id: callId, output }),
+    ];
+    const trace = [
+      record('session_meta', { id: 'h1', thread_source: 'subagent', agent_path: '/root/packet_a' }),
+      ...exec('e1', 'text("one")', 'Script completed\nOutput:\none'),
+      ...exec('e2', 'await save()', 'Script running with cell ID 7\n'),
+      record('response_item', {
+        type: 'function_call',
+        name: 'wait',
+        call_id: 'w1',
+        arguments: JSON.stringify({ cell_id: '7' }),
+      }),
+      record('response_item', {
+        type: 'function_call_output',
+        call_id: 'w1',
+        output: 'Script failed\nScript error: not saved',
+      }),
+    ];
+    const path = join(other, 'rollout-x.jsonl');
+    writeFileSync(path, trace.join('\n') + '\n');
+    const { session, calls } = traceCalls(path) as {
+      session: { agent_path: string };
+      calls: { name: string; error?: string; code: string; output: string }[];
+    };
+    expect(session.agent_path).toBe('/root/packet_a');
+    expect(calls.map(c => [c.name, c.code, c.output, c.error])).toEqual([
+      ['exec', 'text("one")', 'Script completed\nOutput:\none', undefined],
+      [
+        'exec (cell 7)',
+        'await save()',
+        'Script failed\nScript error: not saved',
+        'Script failed Script error: not saved',
+      ],
+    ]);
     rmSync(other, { recursive: true, force: true });
   });
 });

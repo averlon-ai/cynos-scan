@@ -66,7 +66,7 @@ runtimes, diff-scans, knowledge-base, scan-inputs, exit-codes, env).
 | `--runtime native\|docker` | Where upstream runs (default `native`, or `CYNOS_SCAN_RUNTIME`). |
 | `--host-path HERE=HOST` | Docker runtime, with cynos in a container driving the host's Docker through its socket: the directory HERE is HOST on the Docker host (repeatable). The daemon resolves bind mounts there. |
 | `--headless` | Plain progress lines instead of the live view and upstream's dashboard. |
-| `--format pretty\|json\|jsonl` | `json`: one JSON object on stdout (`scanId`, `scanStatus`, `scanDir`, `exitCode`, `counts`, …, `knowledgeBase`: what the knowledge base built, a full scan's or a diff's, told apart by its `kind`, `diffThreatModel`: the threat model a diff started from (its `source`: `stored`, a full scan's, or `built`, one the diff built with none stored) and whether it was updated, `rubric` and `falsePositives`: the scan's inputs, and `stopped`: why a stop ended the run). `jsonl`: every progress event, then the result. |
+| `--format pretty\|json\|jsonl` | `json`: one JSON object on stdout (`scanId`, `scanStatus`, `scanDir`, `exitCode`, `counts`, …, `scannedSha`: the commit scanned, null for a scan of a working tree with uncommitted changes, `snapshotDigest`: that working tree's digest, null for a commit's, `knowledgeBase`: what the knowledge base built, a full scan's or a diff's, told apart by its `kind`, `diffThreatModel`: the threat model a diff started from (its `source`: `stored`, a full scan's, or `built`, one the diff built with none stored) and whether it was updated, `rubric` and `falsePositives`: the scan's inputs, and `stopped`: why a stop ended the run). `jsonl`: every progress event, then the result. |
 
 Ctrl-C once stops the scan gracefully and keeps what it has; twice exits at once (130). Any stop
 (Ctrl-C, SIGTERM or `--timeout`) also kills the run's scanner containers on the docker runtime.
@@ -104,7 +104,7 @@ included, through cynos.
 | Command | What it does |
 | --- | --- |
 | `doctor [--runtime native\|docker\|all] [--fix] [--json] [--quick]` | Check this machine for a scan; `--fix` repairs what it can (asking before sudo). Exit 0 when nothing failed, else 2. |
-| `update [--check]` | Install the latest version with the package manager that installed this one, then `doctor --quick`. |
+| `update [--check]` | Install the latest version with the package manager that installed this one, then `doctor --quick`. In a terminal, cynos also offers a newer version at most once a day, before a command: update now (the command then runs with the new version), skip, or skip until the next version. Output for programs (`--json`, `--format json`) gets a one-line notice on stderr instead. |
 | `info [--json]` | Versions, runtime, model, endpoint and paths. |
 | `debug bundle [ID] [--output FILE] [--yes]` | A tarball to share for a scan, with every key scrubbed. |
 | `gc [--dry-run] [--yes]` | Remove stale run dirs, old knowledge-base snapshots and exited scan containers. |
@@ -123,8 +123,8 @@ Global options: `-q, --quiet`, `-v, --verbose`, `--no-color`, `-V, --version`.
 | `CYNOS_SCAN_RUNTIME` | The default runtime: `native` or `docker`. |
 | `CYNOS_LOG_LEVEL` | `debug` for diagnostics; passed to upstream as `CODEX_SECURITY_LOG_LEVEL`. |
 | `CYNOS_CREDENTIAL_STORE` | `file` to keep saved keys in the 0600 file instead of the keychain. |
-| `CYNOS_NO_UPDATE_NOTICE`, `NO_UPDATE_NOTIFIER` | Turn off the daily update notice. |
-| `CI` | No prompts, no live view, no update notice. |
+| `CYNOS_NO_UPDATE_NOTICE`, `NO_UPDATE_NOTIFIER` | Turn off the daily update prompt and notice. |
+| `CI` | No prompts, no live view, no update prompt or notice. |
 | `NO_COLOR` | No colour. |
 | `CODEX_SECURITY_STATE_DIR`, `CODEX_HOME` | upstream's state dir: native scans' upstream history, and every scan's run dir under `averlon/`, which `cynos scans` reads. |
 
@@ -157,6 +157,10 @@ and endpoint, so a scan that fails or slows down is seen without you reporting i
 - each phase's status and duration, and whether the knowledge-base cache was a hit, a miss or
   failed;
 - the number of changed files (diff) or product files (full);
+- the knowledge base's threat model: how many trust boundaries and attackers it has, and how its
+  review went (its rounds, why they ended, and how many of the changes its rounds' answers made
+  were refused);
+- how many helpers the scan started;
 - on failure, the phase that failed, the error's kind, and its message with the key, the
   checkout's path and the home directory removed, cut to 500 characters. A message can still name
   a file inside the checkout.

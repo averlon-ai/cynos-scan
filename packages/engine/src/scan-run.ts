@@ -1,6 +1,6 @@
 /**
  * Runs upstream's scan on its runtime: streams its output, reports progress, stops it when the
- * job is cancelled, and counts the tokens it used.
+ * job is cancelled, and counts the tokens it used and the helpers its lead started.
  *
  * The scan has no time limit of its own: the job's timeout-minutes is the caller's limit, as
  * with upstream's action, and on cancellation this process, and the post step after it, stop the
@@ -47,6 +47,8 @@ export interface ScannerRun {
   stopStatus: '' | 'cancelled';
   stopReason: string;
   usage: Usage;
+  /** The helpers upstream's lead started (sessionRecords). */
+  helpers: number;
   elapsedSeconds: number;
 }
 
@@ -67,58 +69,89 @@ function* rollouts(directory: string): Generator<string> {
   }
 }
 
-/** The working directory a rollout's session_meta records, or '' when it has none. */
-function rolloutCwd(text: string): string {
+/** A rollout's session_meta, its first line, or undefined when it has none. */
+function sessionMeta(text: string): Record<string, unknown> | undefined {
   const end = text.indexOf('\n');
   try {
     const meta = JSON.parse(end < 0 ? text : text.slice(0, end)) as {
       type?: string;
-      payload?: { cwd?: string };
+      payload?: Record<string, unknown>;
     };
-    return meta.type === 'session_meta' ? (meta.payload?.cwd ?? '') : '';
+    return meta.type === 'session_meta' ? meta.payload : undefined;
   } catch {
-    return '';
+    return undefined;
   }
 }
 
 /**
- * Sums the final token usage of every Codex thread (root and workers) in this scan.
- *
- * codex-security reports usage only in its --json result, which a failed or killed scan never
- * writes. Each rollout's last token_count event carries that thread's running total. A state
- * directory that belongs to this one scan counts every rollout in it; a shared one (cwd given)
- * counts only the sessions upstream started in this scan's scan dir, its threads' working
- * directory.
+ * The text of every Codex thread's rollout in this scan. A state directory that belongs to this
+ * one scan holds only its threads; a shared one (cwd given) holds every scan's, and only the
+ * sessions upstream started in this scan's scan dir, its threads' working directory, are this one's.
  */
-export function sessionUsage(state: string, cwd?: string): Usage {
-  const totals: Usage = {
-    input_tokens: 0,
-    cached_input_tokens: 0,
-    output_tokens: 0,
-    reasoning_output_tokens: 0,
-  };
+function* scanSessions(state: string, cwd?: string): Generator<string> {
   for (const rollout of rollouts(state)) {
-    let last: Partial<Usage> = {};
     let text: string;
     try {
       text = readFileSync(rollout, 'utf8');
     } catch {
       continue;
     }
-    if (cwd !== undefined && rolloutCwd(text) !== cwd) continue;
+    if (cwd !== undefined && sessionMeta(text)?.['cwd'] !== cwd) continue;
+    yield text;
+  }
+}
+
+/**
+ * What Codex's own records say of this scan's threads, read in one pass over them (scanSessions):
+ * the tokens they used, and how many were helpers.
+ *
+ * codex-security reports usage only in its --json result, which a failed or killed scan never
+ * writes, and no count of helpers at all. Each rollout's last token_count event carries that
+ * thread's running total; a helper is a thread another thread spawned, which Codex records in its
+ * session_meta as a subagent spawn with its parent thread (the lead's own thread was spawned by
+ * none). A helper that never saved a result is a thread all the same, so this counts what started,
+ * not what finished.
+ */
+export function sessionRecords(state: string, cwd?: string): { usage: Usage; helpers: number } {
+  const usage: Usage = {
+    input_tokens: 0,
+    cached_input_tokens: 0,
+    output_tokens: 0,
+    reasoning_output_tokens: 0,
+  };
+  let helpers = 0;
+  for (const text of scanSessions(state, cwd)) {
+    // The thread's tokens: its last running total.
+    let last: Partial<Usage> = {};
     for (const line of text.split('\n')) {
       if (!line.includes('"token_count"')) continue;
       try {
-        const usage = JSON.parse(line)?.payload?.info?.total_token_usage;
-        if (usage) last = usage;
+        const total = JSON.parse(line)?.payload?.info?.total_token_usage;
+        if (total) last = total;
       } catch {
         // A line cut off when the scan was killed carries no usable total.
       }
     }
-    for (const key of Object.keys(totals) as (keyof Usage)[]) totals[key] += Number(last[key] ?? 0);
+    for (const key of Object.keys(usage) as (keyof Usage)[]) usage[key] += Number(last[key] ?? 0);
+    // Whether another thread spawned it.
+    const source = sessionMeta(text)?.['source'];
+    const subagent =
+      typeof source === 'object' && source !== null
+        ? (source as Record<string, unknown>)['subagent']
+        : undefined;
+    if (typeof subagent === 'object' && subagent !== null && 'thread_spawn' in subagent)
+      helpers += 1;
   }
-  return totals;
+  return { usage, helpers };
 }
+
+/** The tokens every Codex thread of this scan used (sessionRecords). */
+export const sessionUsage = (state: string, cwd?: string): Usage =>
+  sessionRecords(state, cwd).usage;
+
+/** The helpers upstream's lead started in this scan (sessionRecords). */
+export const sessionHelpers = (state: string, cwd?: string): number =>
+  sessionRecords(state, cwd).helpers;
 
 export interface ScanRunPlan {
   /** The scan as the runtime built it (runtime.scanCommand). */
@@ -149,6 +182,7 @@ export function runScan(plan: ScanRunPlan): Promise<ScannerRun> {
       output_tokens: 0,
       reasoning_output_tokens: 0,
     },
+    helpers: 0,
     elapsedSeconds: 0,
   };
   const started = Date.now();
@@ -238,7 +272,11 @@ export function runScan(plan: ScanRunPlan): Promise<ScannerRun> {
           run.stopReason = `upstream was interrupted (exit ${run.exitCode})`;
         }
         run.elapsedSeconds = Math.round((Date.now() - started) / 100) / 10;
-        run.usage = sessionUsage(plan.usage.state, plan.usage.cwd);
+        // One pass over Codex's records: they hold every earlier scan's sessions too when the
+        // state dir is shared.
+        const records = sessionRecords(plan.usage.state, plan.usage.cwd);
+        run.usage = records.usage;
+        run.helpers = records.helpers;
         resolve(run);
       });
     });

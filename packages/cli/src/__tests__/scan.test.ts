@@ -12,7 +12,7 @@ import {
 } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { basename, dirname, join } from 'node:path';
-import { readScanInputs } from '@averlon-ai/cynos-scan-engine';
+import { hasUncommittedChanges, readScanInputs } from '@averlon-ai/cynos-scan-engine';
 import type {
   KnowledgeBaseStore,
   RunFinish,
@@ -36,7 +36,7 @@ const {
   scannedRunFinish,
 } = await import('../commands/scan');
 const { CliError } = await import('../exit-codes');
-const { maxHypothesisPackets, scanSwitches } = await import('../settings');
+const { maxHypothesisPackets, scanSwitches, sessionSwitches } = await import('../settings');
 
 /** A committed git repository, as scripts/e2e.sh makes one. */
 function fixture(): { project: string; head: string } {
@@ -104,12 +104,13 @@ const ENGINE_CONSTANTS = {
 };
 
 /** A fake scanCheckout: records its config, emits a phase and a step, returns a mock result. */
-function fakeScan(stateDir: string) {
+function fakeScan(stateDir: string, result: Partial<ScanResult> = {}) {
   const seen: { config?: ScanConfig; io?: ScanIO } = {};
   setEngine({
     ...ENGINE_CONSTANTS,
-    // The engine's own checks of --rubric and --false-positives.
+    // The engine's own checks of --rubric and --false-positives, and of a dirty checkout.
     readScanInputs,
+    hasUncommittedChanges,
     resolveStateDir: () => stateDir,
     LocalKnowledgeBaseStore: class {
       async restore() {
@@ -151,6 +152,7 @@ function fakeScan(stateDir: string) {
         seconds: 1,
         cost: { scan_usd: null, knowledge_base_usd: null },
         versions: {},
+        ...result,
       };
     },
   });
@@ -789,6 +791,71 @@ describe('scan telemetry', () => {
     expect(scannedRunFinish(stopped, undefined)).toMatchObject({ errorKind: 'upstream' });
   });
 
+  test("reports the threat model's size and the review's rounds, from a full scan's review or a diff's update, and the helpers", () => {
+    const agent = {
+      rounds: 6,
+      roundsStopped: "the review's time was up",
+      refusedChanges: 2,
+      sessions: 7,
+    };
+    const review = { trustBoundaries: 41, attackers: 8, agent };
+    const completed = {
+      scanStatus: 'completed',
+      policyStatus: 'passed',
+      reason: '',
+      skipReason: '',
+    };
+    const full = {
+      outcome: completed,
+      scannerRun: { helpers: 16 },
+      knowledgeBase: {
+        kind: 'full',
+        product_files: 900,
+        architecture_review: review,
+      },
+    } as unknown as ScanResult;
+    expect(scannedRunFinish(full, undefined)).toEqual({
+      outcome: 'completed',
+      productFiles: 900,
+      review: {
+        trustBoundaries: 41,
+        attackers: 8,
+        rounds: 6,
+        stopped: "the review's time was up",
+        refusedChanges: 2,
+      },
+      helpers: 16,
+    });
+    const diff = {
+      outcome: completed,
+      knowledgeBase: { kind: 'diff', changed_files: 3, threat_model: { review } },
+    } as unknown as ScanResult;
+    expect(scannedRunFinish(diff, undefined)).toMatchObject({ review: { rounds: 6 } });
+    // A review that fell back to a model call has its size and no rounds; with no knowledge base
+    // there is no review, and the helpers are still counted.
+    const fallback = {
+      outcome: completed,
+      knowledgeBase: {
+        kind: 'full',
+        product_files: 900,
+        architecture_review: { trustBoundaries: 12, attackers: 4, agent: null },
+      },
+    } as unknown as ScanResult;
+    expect(scannedRunFinish(fallback, undefined)).toMatchObject({
+      review: { trustBoundaries: 12, attackers: 4 },
+    });
+    expect(scannedRunFinish(fallback, undefined).review).not.toHaveProperty('rounds');
+    const bare = {
+      outcome: completed,
+      scannerRun: { helpers: 3 },
+      knowledgeBase: undefined,
+    } as unknown as ScanResult;
+    expect(scannedRunFinish(bare, undefined)).toEqual({
+      outcome: 'completed',
+      helpers: 3,
+    });
+  });
+
   // The dashboard's Ctrl-C is a keypress to upstream, not a signal to the CLI: upstream stops
   // itself and exits 130 or 143, as scanExitCode already counts it.
   test("upstream's own interrupt cancels a run; the CLI's --timeout still fails it", () => {
@@ -884,6 +951,21 @@ describe('scan helpers', () => {
     );
   });
 
+  test('the session switches each turn a default back with 1, and are unset when neither is given', () => {
+    expect(sessionSwitches({})).toBeUndefined();
+    expect(sessionSwitches({ CYNOS_SCAN_NO_FORWARD_REASONING: '' })).toBeUndefined();
+    expect(sessionSwitches({ CYNOS_SCAN_NO_FORWARD_REASONING: '1' })).toEqual({
+      forwardReasoning: false,
+    });
+    expect(sessionSwitches({ CYNOS_SCAN_WEB_SEARCH: '1' })).toEqual({ webSearch: true });
+    expect(
+      sessionSwitches({ CYNOS_SCAN_NO_FORWARD_REASONING: '1', CYNOS_SCAN_WEB_SEARCH: '1' })
+    ).toEqual({ forwardReasoning: false, webSearch: true });
+    expect(() => sessionSwitches({ CYNOS_SCAN_WEB_SEARCH: 'on' })).toThrow(
+      /CYNOS_SCAN_WEB_SEARCH takes 1/
+    );
+  });
+
   test('run names sort by time and are valid container names', () => {
     expect(newRunName(new Date('2026-10-27T11:22:33Z'))).toMatch(
       /^cynos-scan-20261027112233-[0-9a-f]{6}$/
@@ -897,5 +979,50 @@ describe('scan helpers', () => {
     linkScanId(join(root, 'cynos-scan-run'), null);
     linkScanId(join(root, 'missing'), 'scan-1');
     expect(readdirSync(root)).toEqual(['cynos-scan-run']);
+  });
+});
+
+describe('a checkout with uncommitted changes', () => {
+  // upstream scans the working tree and records it by a snapshot digest; the CLI keeps the results
+  // on this machine, so it takes that scan, and names it by the snapshot rather than the commit.
+  test('is scanned as its working tree, and the result names the snapshot', async () => {
+    const { project, head } = fixture();
+    writeFileSync(join(project, 'new.py'), 'print(2)\n');
+    const snapshotDigest = `codex-security-snapshot/v1:sha256:${'0'.repeat(64)}`;
+    const seen = fakeScan(mkdtempSync(join(tmpdir(), 'cynos-scan-state-')), {
+      target: { revision: head, snapshotDigest },
+    });
+    const { value, stdout, stderr } = await captureOutput(() =>
+      run(['scan', project, '--headless', '--format', 'json'], {
+        ...baseEnv(),
+        CYNOS_API_KEY: 'cynos-0123456789abcdef',
+      })
+    );
+    expect(value).toBe(0);
+    expect(seen.config).toMatchObject({ scannedSha: head, acceptsWorkingTree: true });
+    expect(stderr).toContain(
+      `The checkout has uncommitted changes, so the scan reviews the working tree: its results belong to that snapshot, not to ${head.slice(0, 12)}`
+    );
+    expect(JSON.parse(stdout)).toMatchObject({ scannedSha: null, snapshotDigest });
+  });
+});
+
+describe('a checkout with no commit', () => {
+  // The knowledge-base cache keeps a snapshot per commit; a `git init` with nothing committed
+  // (or a plain directory) is scanned as files, with no cache, and the user is told why.
+  test('is scanned with scannedSha empty, and the note says the cache is not kept', async () => {
+    const project = mkdtempSync(join(tmpdir(), 'cynos-scan-fixture-'));
+    writeFileSync(join(project, 'app.py'), 'print(1)\n');
+    spawnSync('git', ['-C', project, 'init', '-q']);
+    const seen = fakeScan(mkdtempSync(join(tmpdir(), 'cynos-scan-state-')));
+    const { value, stderr } = await captureOutput(() =>
+      run(['scan', project, '--headless', '--format', 'json'], {
+        ...baseEnv(),
+        CYNOS_API_KEY: 'cynos-0123456789abcdef',
+      })
+    );
+    expect(value).toBe(0);
+    expect(seen.config?.scannedSha).toBe('');
+    expect(stderr).toContain('The checkout has no commit, so the knowledge-base cache is not kept');
   });
 });

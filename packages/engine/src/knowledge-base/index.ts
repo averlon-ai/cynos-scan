@@ -29,7 +29,7 @@
  */
 import { chmodSync, mkdirSync, rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
-import { KNOWLEDGE_BASE_INDEX, KNOWLEDGE_BASE_OUTPUT } from '../constants';
+import { KNOWLEDGE_BASE_INDEX, KNOWLEDGE_BASE_OUTPUT, type SessionSwitches } from '../constants';
 import type { JsonObject } from '../json';
 import type { ScanStep } from '../progress';
 import type { ScanPaths, ScanRuntime } from '../runtime';
@@ -77,6 +77,8 @@ export interface BuildPlan {
   head?: string;
   /** The cynos endpoint for every call; BASE_URL unless a benchmark gives its own gateway. */
   baseUrl?: string;
+  /** Experimental switches for the review agent's Codex session; none unless the caller sets them. */
+  session?: SessionSwitches;
   /** Reports a step as it ends (progress.ts): the scan's progress events. */
   step?: (step: ScanStep, message: string, data?: JsonObject) => void;
   /** The run's signal: once it fires, no step, call or review session starts, and those running stop. */
@@ -229,6 +231,7 @@ export async function buildKnowledgeBase(
           cynosKey: plan.cynosKey,
           ...(plan.modelCatalog ? { modelCatalog: plan.modelCatalog } : {}),
           ...(plan.baseUrl ? { baseUrl: plan.baseUrl } : {}),
+          ...(plan.session ? { session: plan.session } : {}),
           ...(plan.signal ? { signal: plan.signal } : {}),
         }
       : undefined;
@@ -280,7 +283,7 @@ export async function buildKnowledgeBase(
     if (plan.cacheDir && plan.head) saveReview(plan.cacheDir, plan.head, scan.review.review);
     writeFileSync(
       join(plan.work, 'architecture-review-debug.json'),
-      `${JSON.stringify({ stats: scan.review.stats, ...scan.review.debug }, null, 1)}\n`
+      `${JSON.stringify({ stats: scan.review.stats, ...scan.review.debug, coverage: scan.coverage }, null, 1)}\n`
     );
   }
   plan.step?.('briefs', `${kb.briefs.length} helper briefs`, { briefs: kb.briefs.length });

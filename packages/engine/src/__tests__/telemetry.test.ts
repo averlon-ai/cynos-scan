@@ -119,6 +119,42 @@ describe('ScanTelemetry', () => {
     });
   });
 
+  it("reports the threat model's size, the review's rounds, why they ended and the changes it refused, and the helpers", async () => {
+    const { telemetry, sent } = recorded();
+    await telemetry.finished({
+      outcome: 'completed',
+      productFiles: 1250,
+      review: {
+        trustBoundaries: 41,
+        attackers: 8,
+        rounds: 14,
+        stopped: '2 rounds in a row read none of the files listed',
+        refusedChanges: 3,
+      },
+      helpers: 16,
+    });
+    expect(sent[0]!.body['review']).toEqual({
+      trust_boundaries: 41,
+      attackers: 8,
+      rounds: 14,
+      stopped: '2 rounds in a row read none of the files listed',
+      refused_changes: 3,
+    });
+    expect(sent[0]!.body['helpers']).toBe(16);
+    // A review that fell back to a model call has a size and no rounds; one that covered every role
+    // has no reason to report; a run with no threat model and no helpers reports neither.
+    const fallback = recorded();
+    await fallback.telemetry.finished({
+      outcome: 'completed',
+      review: { trustBoundaries: 12, attackers: 4 },
+    });
+    expect(fallback.sent[0]!.body['review']).toEqual({ trust_boundaries: 12, attackers: 4 });
+    const none = recorded();
+    await none.telemetry.finished({ outcome: 'completed' });
+    expect(none.sent[0]!.body).not.toHaveProperty('review');
+    expect(none.sent[0]!.body).not.toHaveProperty('helpers');
+  });
+
   it('sends run_finished once, so the post step does not repeat the main step', async () => {
     const { telemetry, sent } = recorded();
     await telemetry.finished({ outcome: 'completed' });

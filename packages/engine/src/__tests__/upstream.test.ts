@@ -121,6 +121,20 @@ describe('ENGINE_VERSION', () => {
       readFileSync(resolve(import.meta.dir, '../../package.json'), 'utf8')
     );
     expect(ENGINE_VERSION).toBe(manifest.version);
-    expect(manifest.dependencies['@openai/codex-security']).toBe(UPSTREAM_PIN.version);
+  });
+});
+
+describe("both packages' dependencies", () => {
+  // Each package depends on upstream alone, at exactly the pin: the CLI bundles our code, and
+  // the engine runs upstream exactly as released. A package.json edited by hand (or by
+  // Dependabot) would install another upstream than the one UPSTREAM_PIN checks for.
+  it.each(['engine', 'cli'])('%s depends on upstream alone, at UPSTREAM_PIN', name => {
+    const manifest = JSON.parse(
+      readFileSync(resolve(import.meta.dir, `../../../${name}/package.json`), 'utf8')
+    );
+    expect(
+      manifest.dependencies,
+      `packages/${name}/package.json must depend on ${UPSTREAM_PIN.package} ${UPSTREAM_PIN.version} alone: move upstream only with \`bun packages/engine/src/upstream-bump.ts\`, and bundle any other runtime dependency`
+    ).toEqual({ [UPSTREAM_PIN.package]: UPSTREAM_PIN.version });
   });
 });

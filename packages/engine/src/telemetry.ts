@@ -13,6 +13,11 @@
  *            not taken for a miss
  *   outcome  the host's: completed, failed (with the phase that failed and the error's kind),
  *            or cancelled
+ *   review   the threat model's size (trust boundaries, attackers) and, when the review ran as an
+ *            agent, its rounds, why they ended, and how many of the changes its rounds' answers
+ *            made the build refused: a thin threat model, or a model that answers with changes
+ *            the build cannot apply, is otherwise seen only in a run dir we never get
+ *   helpers  how many helpers upstream's lead started
  *
  * The repository is sent only as a hash of its identity (repositoryIdentity), and an error's
  * message without the key, the checkout's path or the home directory. Nothing else of the
@@ -56,6 +61,23 @@ export interface RunFinish {
   /** A diff's changed files, or a full scan's product files: the size the duration depends on. */
   changedFiles?: number;
   productFiles?: number;
+  /** The architecture review, when the build wrote a threat model. */
+  review?: RunReview;
+  /** The helpers upstream's lead started. */
+  helpers?: number;
+}
+
+/**
+ * The threat model's size and, when the review ran as an agent, its rounds, why they ended (one of
+ * the build's fixed reasons, which name nothing of the repository; none when every role was
+ * covered) and the changes it refused.
+ */
+export interface RunReview {
+  trustBoundaries: number;
+  attackers: number;
+  rounds?: number;
+  stopped?: string;
+  refusedChanges?: number;
 }
 
 export interface TelemetryOptions {
@@ -153,6 +175,17 @@ function keyFragmentsRedacted(text: string, key: string): string {
   return redacted + text.slice(from);
 }
 
+/** The review as sent, in the event's own snake_case. */
+function reviewOf(review: RunReview): Record<string, unknown> {
+  return {
+    trust_boundaries: review.trustBoundaries,
+    attackers: review.attackers,
+    ...(review.rounds === undefined ? {} : { rounds: review.rounds }),
+    ...(review.stopped === undefined ? {} : { stopped: review.stopped }),
+    ...(review.refusedChanges === undefined ? {} : { refused_changes: review.refusedChanges }),
+  };
+}
+
 /** One scan's telemetry: listens to the scan, then sends its start and its finish. */
 export class ScanTelemetry {
   readonly runId: string;
@@ -220,6 +253,8 @@ export class ScanTelemetry {
       ...(this.startedAt === undefined ? {} : { duration_ms: this.now() - this.startedAt }),
       ...(finish.changedFiles === undefined ? {} : { changed_files: finish.changedFiles }),
       ...(finish.productFiles === undefined ? {} : { product_files: finish.productFiles }),
+      ...(finish.review === undefined ? {} : { review: reviewOf(finish.review) }),
+      ...(finish.helpers === undefined ? {} : { helpers: finish.helpers }),
       steps: this.steps,
       ...(finish.outcome === 'failed' ? { error: this.errorOf(finish) } : {}),
     });

@@ -16,6 +16,7 @@
  * comment structure, so a difference between them is a difference in the runtime alone.
  */
 import type { ChildProcess, StdioOptions } from 'node:child_process';
+import type { SessionSwitches } from '../constants';
 import type { ScanLayout } from '../layout';
 import type { ProcessRegistry } from '../processes';
 import type { CodeGraphPlan } from '../knowledge-base/code-graph';
@@ -85,6 +86,8 @@ export interface ReviewAgentPlan {
   modelCatalog?: string;
   /** The cynos endpoint; BASE_URL unless a benchmark gives its own gateway. */
   baseUrl?: string;
+  /** Experimental switches for the agent's Codex session; none unless the caller sets them. */
+  session?: SessionSwitches;
 }
 
 /** What a runtime prepares before a scan. */

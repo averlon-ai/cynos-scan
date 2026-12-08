@@ -214,6 +214,7 @@ export function runRecord(run: ScanRun): Record<string, unknown> {
     diffBase: result['diffBase'] ?? null,
     project: result['project'] ?? null,
     scannedSha: result['scannedSha'] ?? null,
+    snapshotDigest: result['snapshotDigest'] ?? null,
     counts: result['counts'] ?? null,
     mock: run.mock,
     runDir: run.runDir,
@@ -226,6 +227,9 @@ function runRow(c: Colors, run: ScanRun): string[] {
   const status = text(record['scanStatus']);
   const diffBase = text(record['diffBase']);
   const sha = text(record['scannedSha']);
+  // A working tree's scan is known by its snapshot: the digest's own hash, without its format.
+  const snapshot = text(record['snapshotDigest']).split(':').pop() ?? '';
+  const scanned = sha ? sha.slice(0, 12) : snapshot ? `working tree ${snapshot.slice(0, 12)}` : '';
   const project = text(record['project']).replace(homedir(), '~');
   return [
     run.id,
@@ -234,7 +238,7 @@ function runRow(c: Colors, run: ScanRun): string[] {
     record['kind'] === 'diff' ? `diff from ${diffBase.slice(0, 8)}` : text(record['kind']) || '-',
     status === 'completed' ? c.green(status) : status === 'failed' ? c.red(status) : status,
     findingCount(record['counts']),
-    project ? `${project}${sha ? ` @ ${sha.slice(0, 12)}` : ''}` : '-',
+    project ? `${project}${scanned ? ` @ ${scanned}` : ''}` : '-',
   ];
 }
 

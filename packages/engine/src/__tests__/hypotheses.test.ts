@@ -546,11 +546,10 @@ describe('the knowledge base with hypotheses', () => {
         {
           id: 'input',
           perspective: 'Request input',
-          attacker: 'A remote client',
+          attackers: ['A remote client'],
           review: ['parser.c', 'session.c'],
           seeds: ['parser.c'],
           context: [],
-          ownsAppWide: true,
         },
       ],
       baseline: [],

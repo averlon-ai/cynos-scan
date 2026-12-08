@@ -5,7 +5,9 @@
  * completed: the CLI's manifest says completed, it reported no warnings, the exit code is 0
  * (policy passed) or 1 (findings at or above fail-on-severity: policy failed), the scanned
  * revision is the checkout's, and findings.json passed validation (reports.ts). A dry run that
- * validated is skipped. Anything else is failed: a cancelled scan, and a scan the manifest
+ * validated is skipped. One rule is ours: upstream's action takes only a scan of a commit, since
+ * it reports against the commit, and a caller that accepts a working tree (the CLI) also takes a
+ * scan of its checkout's uncommitted changes (scannedTarget). Anything else is failed: a cancelled scan, and a scan the manifest
  * records as anything but completed, whose available results upstream keeps. Upstream records
  * no coverage completeness (the field went in 0.3.0, and coverage.json itself in 0.8.0: the
  * manifest's scan.review keeps only the excluded paths), so there is no incomplete outcome: the
@@ -30,23 +32,54 @@ export interface Outcome {
 
 const SAVE_REJECTED = /Could not save the Codex Security scan: ([^\n]+)/;
 
-/** The commit codex-security recorded scanning, or '' when it recorded none. */
-export function scannedRevision(result: JsonObject): string {
-  const target = at(result, 'manifest', 'scan', 'target');
-  const kind = at(target, 'kind');
-  if (kind === 'git_diff') return text(at(target, 'headRevision'));
-  if (kind === 'git_revision') return text(at(target, 'revision'));
-  return '';
+/**
+ * What upstream recorded scanning: a commit, or a working tree known by its snapshot digest.
+ *
+ * upstream's workbench picks the manifest's target kind from the checkout
+ * (workbench_source_scopes.py, expected_target_kinds), and a clean checkout and a dirty one differ:
+ *
+ *   git_revision        a clean checkout: the commit
+ *   git_diff            a diff: its head commit
+ *   git_worktree        a checkout with uncommitted changes (an edit, an untracked file): the commit
+ *                       it is at, and the digest of the content reviewed
+ *   directory_snapshot  a directory without git: the digest
+ *
+ * So a scan's results belong to a commit only when there is no snapshot digest; otherwise they
+ * belong to the snapshot, and the commit only says where the working tree started.
+ */
+export interface ScannedTarget {
+  /** The commit scanned or the working tree is at (a diff's head), or '' when there is none. */
+  revision: string;
+  /** The working tree's or directory's snapshot digest; '' for a scan of a commit. */
+  snapshotDigest: string;
 }
 
-/** The scan's outcome by upstream's rules. */
+/** The target upstream's manifest records, or undefined when the result has no manifest. */
+export function scannedTarget(result: JsonObject): ScannedTarget | undefined {
+  const target = at(result, 'manifest', 'scan', 'target');
+  if (!target) return undefined;
+  const kind = at(target, 'kind');
+  if (kind === 'git_diff')
+    return { revision: text(at(target, 'headRevision')), snapshotDigest: '' };
+  if (kind === 'git_revision')
+    return { revision: text(at(target, 'revision')), snapshotDigest: '' };
+  const snapshotDigest = text(at(target, 'snapshotDigest'));
+  if (kind === 'git_worktree') return { revision: text(at(target, 'revision')), snapshotDigest };
+  return { revision: '', snapshotDigest };
+}
+
+/**
+ * The scan's outcome by upstream's rules, and a working tree's when the caller accepts one
+ * (acceptsWorkingTree: the CLI, whose results stay on the user's machine).
+ */
 export function classify(
   run: Pick<ContainerRun, 'exitCode' | 'stopStatus' | 'stopReason'>,
   result: JsonObject,
   findingsProblem: string,
   stderr: string,
   scannedSha: string,
-  dryRun: boolean
+  dryRun: boolean,
+  acceptsWorkingTree = false
 ): Outcome {
   const failed = (reason: string): Outcome => ({
     scanStatus: 'failed',
@@ -89,8 +122,15 @@ export function classify(
       `CLI did not complete successfully (exit ${run.exitCode})${tail ? `: ${tail}` : ''}`
     );
   }
-  if (scannedRevision(result) !== scannedSha)
+  // The scan must be of this checkout: its commit, or the working tree at that commit.
+  const target = scannedTarget(result);
+  if ((target?.revision ?? '') !== scannedSha)
     return failed('CLI scan revision does not match the requested checkout commit');
+  // A working tree is no commit, and upstream's action takes only a commit's scan.
+  if (scannedSha && target?.snapshotDigest && !acceptsWorkingTree)
+    return failed(
+      'CLI scan revision does not match the requested checkout commit: the checkout has uncommitted changes, so upstream scanned its working tree'
+    );
   if (findingsProblem) return failed(findingsProblem);
   return run.exitCode === 1
     ? {

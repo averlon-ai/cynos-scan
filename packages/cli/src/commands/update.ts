@@ -16,7 +16,7 @@ import { CLI_NAME, CLI_VERSION, PACKAGE_NAME, type Context } from '../context';
 import { CliError, EXIT } from '../exit-codes';
 import { withExamples } from '../help';
 import { defaultRuntime } from '../settings';
-import { detectInstall, npmGlobalPrefix } from '../update/install-method';
+import { detectInstall, installLatest, npmGlobalPrefix } from '../update/install-method';
 import { latestVersion, newerVersion } from '../update/notice';
 
 export function registerUpdate(program: Command, ctx: Context): void {
@@ -65,14 +65,9 @@ async function updateCommand(ctx: Context, options: { check?: boolean }): Promis
     terminal.info(install.explanation ?? '');
     return EXIT.ok;
   }
-  terminal.info(c.dim(`$ ${install.command.join(' ')}`));
-  const [command, ...args] = install.command;
-  const installed = spawnSync(command!, args, { stdio: 'inherit' });
-  if (installed.status !== 0)
-    throw new CliError(
-      'upstream',
-      `${install.command.join(' ')} failed (exit ${installed.status ?? 'signal'}).`
-    );
+  const installed = installLatest(install.command, terminal);
+  if (!installed.ok)
+    throw new CliError('upstream', `${install.command.join(' ')} failed (${installed.status}).`);
 
   // 3. The new copy checks itself.
   terminal.info(c.dim(`$ ${CLI_NAME} doctor --quick`));
