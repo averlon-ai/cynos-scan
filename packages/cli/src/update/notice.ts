@@ -1,5 +1,5 @@
 /**
- * The update notice: "Update available 0.1.0 → 0.2.0", at most once a day, never in the way.
+ * The pending update: a newer cynos known from the registry, announced at most once a day.
  *
  * Asking the registry takes a second or more, and a command must never wait for it, so the check
  * is split across runs:
@@ -7,8 +7,13 @@
  *   this run    when the cached answer is a day old, start a detached `npm view` that writes the
  *               cache file and outlives us; record that a check started, so the next runs today
  *               do not start another
- *   a later run read the cache; if it names a newer version, print the notice after the
- *               command's own output, on stderr, at most once a day
+ *   a later run read the cache; if it names a newer version that was not announced today or
+ *               skipped, announce it: the update prompt before the command (update/prompt.ts),
+ *               or, where nobody can answer one, this notice after the command's output
+ *
+ * Each package has its own cache file: the GitHub Packages and npmjs builds (@averlon-security,
+ * @averlon-ai) are often installed side by side, and with one file each would overwrite the
+ * other's latest version, so neither announced its own.
  *
  * It is off when nobody would see it or it could break a script: CI, output that is not a
  * terminal, NO_UPDATE_NOTIFIER or CYNOS_NO_UPDATE_NOTICE.
@@ -26,12 +31,21 @@ export interface UpdateCache {
   checkedAt?: number;
   /** The registry's latest version, from the last check that finished. */
   latest?: string;
-  /** When the notice was last printed. */
+  /** When the update was last announced, by the prompt or the notice. */
   notifiedAt?: number;
+  /** A version the user chose to skip at the prompt: not announced again. */
+  skippedVersion?: string;
 }
 
-export function updateCachePath(cacheDir: string): string {
-  return join(cacheDir, 'update-check.json');
+/** A newer version than this one. */
+export interface PendingUpdate {
+  current: string;
+  latest: string;
+}
+
+/** This package's cache file: update-check.averlon-ai.cynos.json for @averlon-ai/cynos. */
+export function updateCachePath(cacheDir: string, packageName = PACKAGE_NAME): string {
+  return join(cacheDir, `update-check.${packageName.replace(/^@/, '').replace('/', '.')}.json`);
 }
 
 export function readUpdateCache(cacheDir: string): UpdateCache {
@@ -47,8 +61,18 @@ function writeUpdateCache(cacheDir: string, cache: UpdateCache): void {
     mkdirSync(cacheDir, { recursive: true, mode: 0o700 });
     writeFileSync(updateCachePath(cacheDir), `${JSON.stringify(cache)}\n`, { mode: 0o600 });
   } catch {
-    // An unwritable cache only means no notice.
+    // An unwritable cache only means no announcement.
   }
+}
+
+/** The prompt's "Skip until the next version": this version is not announced again. */
+export function skipVersion(cacheDir: string, version: string): void {
+  writeUpdateCache(cacheDir, { ...readUpdateCache(cacheDir), skippedVersion: version });
+}
+
+/** The notice printed after the command, where no prompt could be shown. */
+export function updateNotice(update: PendingUpdate): string {
+  return `Update available ${update.current} → ${update.latest} · run \`cynos update\``;
 }
 
 /** Whether a notice may be shown at all. */
@@ -80,12 +104,12 @@ export function newerVersion(a: string, b: string): boolean {
 
 /**
  * Before the command: starts the background check when the cache is a day old. Returns the
- * notice to print after the command, if one is due.
+ * update to announce, if one is due, and records that it was announced.
  */
-export function prepareNotice(
+export function pendingUpdate(
   cacheDir: string,
   options: { now?: number; current?: string; startCheck?: (cacheDir: string) => void } = {}
-): string | undefined {
+): PendingUpdate | undefined {
   const now = options.now ?? Date.now();
   const current = options.current ?? CLI_VERSION;
   const cache = readUpdateCache(cacheDir);
@@ -96,11 +120,13 @@ export function prepareNotice(
     (options.startCheck ?? startBackgroundCheck)(cacheDir);
   }
 
-  // 2. A newer version known from an earlier check, not announced today.
-  if (!cache.latest || !newerVersion(cache.latest, current)) return undefined;
+  // 2. A newer version known from an earlier check, not skipped and not announced today.
+  const { latest } = cache;
+  if (!latest || !newerVersion(latest, current) || latest === cache.skippedVersion)
+    return undefined;
   if (cache.notifiedAt && now - cache.notifiedAt < DAY_MS) return undefined;
   writeUpdateCache(cacheDir, { ...readUpdateCache(cacheDir), notifiedAt: now });
-  return `Update available ${current} → ${cache.latest} · run \`cynos update\``;
+  return { current, latest };
 }
 
 /** The detached check: `npm view <package> version`, written into the cache by a child node. */

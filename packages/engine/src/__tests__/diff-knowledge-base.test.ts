@@ -9,7 +9,12 @@ import {
   updateEvidence,
   type ArchitectureReview,
 } from '../knowledge-base/architecture';
-import { checklist, shellWord, type AgentInput } from '../knowledge-base/architecture-agent';
+import {
+  fileMap,
+  roleFilesToRead,
+  shellWord,
+  type AgentInput,
+} from '../knowledge-base/architecture-agent';
 import { CynosChat, CynosDecisions } from '../knowledge-base/cynos';
 import {
   buildDiffKnowledgeBase,
@@ -32,6 +37,7 @@ import { diffBriefing, diffTaskName } from '../knowledge-base/diff-briefing';
 import { loadReview, saveReview } from '../knowledge-base/stored-review';
 import { productRows } from '../knowledge-base/briefing';
 import { inventory } from '../knowledge-base/inventory';
+import type { Answers } from '../knowledge-base/jev';
 import { labelRepository } from '../knowledge-base/plan';
 import type { FunctionNode } from '../knowledge-base/code-graph';
 import { DockerRuntime, DOCKER_PATHS } from '../runtime/docker';
@@ -497,10 +503,22 @@ describe('the threat model gate', () => {
     expect(reviewGate(review, [change('app/api.py')], [], labels)).toEqual([
       'app/api.py (modified) is cited by the threat model',
     ]);
-    const roles = new Map([['deploy/compose.yml', { architecture_role: pick('deployment') }]]);
+    const roles = new Map<string, Answers>([
+      ['deploy/compose.yml', { deployment: yes(0.8) }],
+      ['app/router.py', { server_routes: yes(0.9), identity_check: yes(0.9) }],
+      // Roles the review only maps, and a browser file's roles, leave the review as it is.
+      ['app/log.py', { observability: yes(0.9) }],
+      ['ui/router.tsx', { server_routes: yes(0.9), runs_in: pick('client') }],
+    ]);
     expect(reviewGate(review, [change('deploy/compose.yml')], [], { ...labels, roles })).toEqual([
       'deploy/compose.yml (modified) has the architecture role deployment',
     ]);
+    expect(reviewGate(review, [change('app/router.py')], [], { ...labels, roles })).toEqual([
+      'app/router.py (modified) has the architecture roles server_routes, identity_check',
+    ]);
+    expect(
+      reviewGate(review, [change('app/log.py'), change('ui/router.tsx')], [], { ...labels, roles })
+    ).toEqual([]);
     const functionLabels = new Map([
       ['app.views.new_route', { entry_point: yes(0.9), sink: pick('none') }],
     ]);
@@ -738,28 +756,29 @@ describe('the threat model update', () => {
     expect(kept).toContain('Unchanged fact (other.py:1)');
   });
 
-  it('checks only the components that hold a changed file', () => {
-    const rows = [row('server/a.py', 'x'), row('billing/b.py', 'y')];
-    const roles = new Map(rows.map(r => [r.path, { architecture_role: pick('routes') }]));
+  it('maps and batches only the changed files of an update', () => {
+    const rows = ['server', 'billing'].flatMap(d =>
+      Array.from({ length: 10 }, (_, i) => row(`${d}/f${i}.py`, 'x'))
+    );
     const input: AgentInput = {
       core: '',
       corePrinted: new Map(),
       rows,
       functions: [],
-      fileLabels: new Map(),
+      fileLabels: new Map(rows.map(r => [r.path, { access_control: { type: 'noul', noul: 0.9 } }])),
       functionLabels: new Map(),
-      roles,
-      entryFiles: new Map(),
+      roles: new Map(rows.map(r => [r.path, { server_routes: yes(0.9) }])),
+      entryFiles: new Map(rows.map(r => [r.path, 1])),
       maintained: '',
     };
-    expect(
-      checklist(input)
-        .map(i => i.component)
-        .sort()
-    ).toEqual(['billing', 'server']);
-    expect(checklist({ ...input, scope: new Set(['server/a.py']) }).map(i => i.component)).toEqual([
-      'server',
-    ]);
+    const changed = { ...input, scope: new Set(['server/f1.py', 'billing/new.py']) };
+    expect(roleFilesToRead(input)).toHaveLength(20);
+    expect(roleFilesToRead(changed).map(f => f.path)).toEqual(['server/f1.py']);
+    expect(fileMap(input)).toContain('billing/');
+    // A new file has no labels yet: the change itself, in the update's core, shows it.
+    expect(fileMap(changed)).toBe(
+      'server/\n- f1.py (1 lines; role:server_routes,entry:1,access-control)'
+    );
   });
 });
 
@@ -809,7 +828,6 @@ const jev = (name: string, state: Record<string, unknown>) => {
     );
   if (name === 'sink')
     return pick(String(state['code'] ?? '').includes('os.system') ? 'execution' : 'none');
-  if (name === 'architecture_role') return pick('none');
   if (name === 'access_control')
     return yes(String(state['content']).includes('x-api-key') ? 0.9 : 0);
   return yes(0);

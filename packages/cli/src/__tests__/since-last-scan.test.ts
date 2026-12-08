@@ -54,6 +54,22 @@ const history = stateDir([
 ]);
 
 describe('lastCompletedScan', () => {
+  test("a scan of the working tree is its snapshot's, not a commit's, so it is not the last scan", () => {
+    const workingTree = {
+      ...scan('scan-tree', ''),
+      scannedSha: null,
+      snapshotDigest: `codex-security-snapshot/v1:sha256:${'0'.repeat(64)}`,
+    };
+    const runs = stateDir([
+      { name: 'run-old', result: scan('scan-old', OLD), at: 1_000 },
+      { name: 'run-tree', result: workingTree, at: 2_000 },
+    ]);
+    expect(lastCompletedScan(listRuns(runs), '/repo')).toEqual({
+      scanId: 'scan-old',
+      revision: OLD,
+    });
+  });
+
   test("this repository's newest completed scan; failed, mock and other repositories' do not count", () => {
     expect(lastCompletedScan(listRuns(history), '/repo')).toEqual({
       scanId: 'scan-new',

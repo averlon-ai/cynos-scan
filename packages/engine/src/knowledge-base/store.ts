@@ -33,7 +33,11 @@ import {
 } from 'node:fs';
 import { join } from 'node:path';
 
-/** Carries the knowledge-base cache between scans: immutable snapshots, one per scanned commit. */
+/**
+ * Carries the knowledge-base cache between scans: immutable snapshots, one per scanned commit.
+ * `sha` is always a commit: the pipeline uses no store for a checkout without one
+ * (knowledgeBaseCache in pipeline.ts).
+ */
 export interface KnowledgeBaseStore {
   /**
    * Fills dir with this commit's snapshot, else a preferred commit's, else the newest of a commit

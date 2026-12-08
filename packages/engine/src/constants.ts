@@ -19,10 +19,13 @@ export const BASE_URL = 'https://api.cynos.averlon.ai/v1';
 export const PREFLIGHT_BASE_URL = 'http://127.0.0.1:9/v1';
 export const PROVIDER_ID = 'cynos';
 /**
- * The scan's model when the caller names none: DeepSeek V4 Pro, the dated snapshot cynos's catalog
- * and taskroute name, so a scan's model changes only when this does.
+ * The scan's model when the caller names none: GPT-6.1 Sol, the newest sol model in cynos's
+ * catalog. cynos's production gateway has no OpenAI provider, so its task routing serves each turn
+ * with a model it picks for the turn; with routing off (CYNOS_SCAN_NO_ROUTING, the action's
+ * `cynos-task-routing: off`) the scan's first model call fails unless the caller names a model the
+ * gateway serves.
  */
-export const DEFAULT_MODEL = 'deepseek/deepseek-v4-pro-0813';
+export const DEFAULT_MODEL = 'openai/gpt-6.1-sol';
 /**
  * The knowledge base's own model, for the architecture review and the packet design: the
  * knowledge base reads the whole repository, so it stays on the cheaper flash model whatever model
@@ -49,20 +52,58 @@ export const REASONING_EFFORTS = [
 export const IMAGE = `cynos-scan-scanner:${UPSTREAM_PIN.version}`;
 
 /**
- * The header that switches cynos's quality judge, sent with every model call. cynos judges a turn
- * on its own only when taskroute moved it to another model, and a scan's turns mostly stay on the
- * requested one, so without the header a scan is almost never judged: by default the action sends
- * it as "on". The suffix is the judge_override_header_key cynos's gateways, production and dev
- * alike, are configured with.
- * `cynos-judge: off` sends "off" instead.
+ * The header that switches cynos's quality judge; sent ("off") only for `cynos-judge: off`.
+ * Without it cynos decides by its own configuration: it judges a turn its task routing moved to
+ * another model, which is where a scan's turns are served. The scan once sent "on" with every
+ * call, which also asked for the judge on the turns that stayed on the requested model; cynos
+ * needs no such request, so none is sent.
  */
 export const JUDGE_HEADER = 'x-cy-eh-domain-expert-judge';
 /** The header that switches cynos's task routing; sent ("off") only for `cynos-task-routing: off`. */
 export const TASK_ROUTE_HEADER = 'x-cy-eh-task-route';
+/**
+ * The header that asks cynos to forward a model's own earlier thinking to it: sent ("on") unless
+ * SessionSwitches.forwardReasoning is false. Without it cynos drops the plain-text reasoning items
+ * Codex sends back before the provider, so a DeepSeek session never sees what it thought on earlier
+ * turns and plans its work again every turn.
+ */
+export const FORWARD_REASONING_HEADER = 'x-cy-eh-forward-reasoning';
+/**
+ * Codex's setting that leaves its web search tool out of every request. Codex offers the tool by
+ * default even with external access off, and OpenRouter ignores replayed reasoning in a request
+ * that carries it.
+ */
+export const WEB_SEARCH_OFF = 'web_search="disabled"';
 
 /**
- * The scan model's context window, in tokens: deepseek-v4-pro-0813, deepseek-v4.1-flash,
- * glm-5.3-flash and gpt-5.6-sol all serve about 1M tokens on OpenRouter.
+ * Two settings of every Codex session a run starts (the scan's lead and helpers, and the knowledge
+ * base's architecture agent), each independent of the other. By default a session's thinking is
+ * forwarded and its web search tool is left out: the two belong together, since a request that
+ * carries the tool has its forwarded thinking ignored, and no session of a scan has used the tool
+ * (Codex offers it with external access off). The switches turn each back, for a benchmark or a
+ * comparison; the CLI reads them from CYNOS_SCAN_NO_FORWARD_REASONING and CYNOS_SCAN_WEB_SEARCH.
+ */
+export interface SessionSwitches {
+  /** false: do not send FORWARD_REASONING_HEADER. */
+  forwardReasoning?: boolean;
+  /** true: leave Codex's web search tool in its requests (no WEB_SEARCH_OFF). */
+  webSearch?: boolean;
+}
+
+/** The headers a session's model calls carry for these settings, as Codex's inline-table pairs. */
+export function sessionHeaderPairs(session: SessionSwitches | undefined): string[] {
+  return session?.forwardReasoning === false ? [] : [`"${FORWARD_REASONING_HEADER}"="on"`];
+}
+
+/** The Codex settings a session starts with for these settings. */
+export function sessionOverrides(session: SessionSwitches | undefined): string[] {
+  return session?.webSearch ? [] : [WEB_SEARCH_OFF];
+}
+
+/**
+ * The scan model's context window, in tokens: deepseek-v4-pro-0813, deepseek-v4.1-flash and
+ * glm-5.3-flash all serve about 1M tokens on OpenRouter. gpt-6.1-sol takes 922k input tokens, which
+ * AUTO_COMPACT_TOKEN_LIMIT keeps a session under.
  *
  * Codex has no metadata for the cynos models and gives an unknown model fallback metadata whose
  * max_context_window is 272k, and it clamps model_context_window to that, so the setting alone
@@ -149,12 +190,22 @@ export const SHELL_SNAPSHOT_OFF = 'features.shell_snapshot=false';
  */
 export const KEY_NOT_IN_COMMANDS = 'shell_environment_policy.ignore_default_excludes=false';
 
+/**
+ * Codex's code mode, alone: the model's one tool is `exec`, which runs JavaScript that calls the
+ * shell (`tools.exec_command`) and every other tool. Codex shows the model at most 10,000 tokens of
+ * a tool's output and cuts the rest from the middle, unless an `exec` starts with a header such as
+ * `// @exec: {"max_output_tokens": 60000}`. The scan's agents and the architecture review run in it.
+ */
+export const CODE_MODE = [
+  'features.code_mode=true',
+  'features.code_mode_only=true',
+  'suppress_unstable_features_warning=true',
+];
+
 export function codexOverrides(modelCatalog: string): string[] {
   return [
     'tool_output_token_limit=100000',
-    'features.code_mode=true',
-    'features.code_mode_only=true',
-    'suppress_unstable_features_warning=true',
+    ...CODE_MODE,
     'features.apps=false',
     SHELL_SNAPSHOT_OFF,
     KEY_NOT_IN_COMMANDS,
@@ -199,14 +250,15 @@ export const C_UPSTREAM = '/usr/local/lib/node_modules/@openai/codex-security';
 export const CODEX_BIN = `${C_UPSTREAM}/node_modules/@openai/codex/bin/codex.js`;
 
 /**
- * Helpers a scan with a knowledge base runs at once: one per packet (at most 8), the baseline
- * auditor and the hypothesis packets. The lead starts them all in two replies, so the cap must hold
- * them; helpers past it wait for a slot (the workflow's "full worker pool").
+ * Helpers a scan with a knowledge base runs at once: one per packet (at most MAX_PACKETS, 16), the
+ * baseline auditor and the hypothesis packets (DEFAULT_HYPOTHESIS_PACKETS, 3). The lead starts them
+ * all in two replies, so the cap must hold them; helpers past it wait for a slot (the workflow's
+ * "full worker pool").
  */
-export const KNOWLEDGE_BASE_MAX_THREADS = 12;
+export const KNOWLEDGE_BASE_MAX_THREADS = 20;
 /**
  * Hypothesis packets: investigation packets that settle the hypotheses, shared out between them
- * (hypotheses/ hypothesisPackets). By default the thread cap less 8 packets and the baseline
+ * (hypotheses/ hypothesisPackets). By default the thread cap less 16 packets and the baseline
  * auditor, so they start with the other helpers. On an interpreter where the packets alone never
  * found the two target bugs, one investigator per hypothesis found both.
  */

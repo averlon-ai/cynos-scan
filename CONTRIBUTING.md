@@ -1,19 +1,18 @@
 # Contributing to Cynos
 
-For using Cynos, see [README.md](README.md). Agent and code guidance is in [AGENTS.md](AGENTS.md).
+For using Cynos, see [README.md](README.md). Agent and code guidance is in [AGENTS.md](AGENTS.md);
+what an upstream bump reviews and the record of decisions are in [docs/](docs/upstream-bump.md).
 
 ## Development
 
-Use Bun 1.3 or later and Node.js 22.13+, 24 or 26.
+Use Bun 1.3 or later and Node.js 22.13+, 24 or 26; CI runs the Node in `.nvmrc` (`nvm use`).
 
 ```sh
 bun install
-bun run test
-bun run typecheck
-bun run lint && bun run format:check
-bun run build
+bun run check                  # tests, typecheck, lint, format check and build, as CI runs them
 bash scripts/e2e.sh native     # upstream's synthetic scan of a fixture, no key needed
 bash scripts/install-smoke.sh <packed cynos .tgz> native   # the same, as npm installs it
+CYNOS_API_KEY=… bash scripts/e2e-smoke.sh full   # a real scan of a tiny fixture, about $1.50: docs/smoke-scan.md says when
 ```
 
 ## Workflows
@@ -31,6 +30,9 @@ bash scripts/install-smoke.sh <packed cynos .tgz> native   # the same, as npm in
   and uploads SARIF to GitHub code scanning. It uses the official action required by Scorecard's
   result-verification service, pinned to a commit. Its container runtime is managed by that action.
 - **Dependabot** proposes weekly action-pin updates with a seven-day cooldown.
+
+A job that fails on the runner's infrastructure (a package mirror or DNS failing, say) is rerun
+(`gh run rerun <id> --failed`), not worked around with retries in the workflow.
 
 ## Releases
 

@@ -4,8 +4,8 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { dockerEnvironment } from '../runtime/docker';
 import { filesContaining } from '../pipeline';
-import { classify, cliEstimatedCost, decide, severityCounts } from '../results';
-import { exitCodeOf, sessionUsage } from '../scan-run';
+import { classify, cliEstimatedCost, decide, scannedTarget, severityCounts } from '../results';
+import { exitCodeOf, sessionHelpers, sessionUsage } from '../scan-run';
 
 const HEAD = 'c'.repeat(40);
 
@@ -38,6 +38,31 @@ describe('token usage', () => {
       output_tokens: 100,
     });
     expect(sessionUsage(join(state, 'empty')).input_tokens).toBe(0);
+  });
+
+  it('counts as helpers the threads another thread spawned, in this scan only', () => {
+    const state = mkdtempSync(join(tmpdir(), 'cs-state-'));
+    const sessions = join(state, 'codex-home', 'sessions', '2026', '12', '03');
+    mkdirSync(sessions, { recursive: true });
+    const meta = (cwd: string, parent?: string) =>
+      JSON.stringify({
+        type: 'session_meta',
+        payload: {
+          cwd,
+          source: parent
+            ? { subagent: { thread_spawn: { parent_thread_id: parent, depth: 1 } } }
+            : 'exec',
+        },
+      });
+    writeFileSync(join(sessions, 'rollout-lead.jsonl'), `${meta('/scan/a')}\n`);
+    writeFileSync(join(sessions, 'rollout-h1.jsonl'), `${meta('/scan/a', 'lead')}\n`);
+    writeFileSync(join(sessions, 'rollout-h2.jsonl'), `${meta('/scan/a', 'lead')}\n`);
+    // Another scan's helper in a shared state dir, and a rollout cut off before its first line ends.
+    writeFileSync(join(sessions, 'rollout-other.jsonl'), `${meta('/scan/b', 'x')}\n`);
+    writeFileSync(join(sessions, 'rollout-cut.jsonl'), '{"type":"session_me');
+    expect(sessionHelpers(state)).toBe(3);
+    expect(sessionHelpers(state, '/scan/a')).toBe(2);
+    expect(sessionHelpers(join(state, 'empty'))).toBe(0);
   });
 
   it("reports the CLI's own cost estimate, and none when the CLI does not price the model", () => {
@@ -126,6 +151,42 @@ describe('classify', () => {
       manifest: { scan: { status: 'completed', target: { kind: 'git_diff', headRevision: HEAD } } },
     };
     expect(classify(exit(0), diff, '', '', HEAD, false).scanStatus).toBe('completed');
+  });
+
+  // A checkout with uncommitted changes: upstream records the commit it is at and a snapshot digest.
+  const SNAPSHOT = `codex-security-snapshot/v1:sha256:${'0'.repeat(64)}`;
+  const workingTree = (revision: string) =>
+    result('completed', {
+      manifest: {
+        scan: {
+          status: 'completed',
+          target: { kind: 'git_worktree', revision, snapshotDigest: SNAPSHOT },
+        },
+      },
+    });
+
+  it('completes a scan of the working tree only for a caller that accepts one', () => {
+    expect(classify(exit(0), workingTree(HEAD), '', '', HEAD, false, true).scanStatus).toBe(
+      'completed'
+    );
+    // upstream's action reports against the commit, and the working tree is not it.
+    expect(classify(exit(0), workingTree(HEAD), '', '', HEAD, false).reason).toBe(
+      'CLI scan revision does not match the requested checkout commit: the checkout has uncommitted changes, so upstream scanned its working tree'
+    );
+    // A working tree at another commit is not this checkout's.
+    expect(classify(exit(0), workingTree('f'.repeat(40)), '', '', HEAD, false, true).reason).toBe(
+      'CLI scan revision does not match the requested checkout commit'
+    );
+  });
+
+  it('names what upstream scanned: a commit, or a snapshot', () => {
+    expect(scannedTarget(result('completed'))).toEqual({ revision: HEAD, snapshotDigest: '' });
+    expect(scannedTarget(workingTree(HEAD))).toEqual({ revision: HEAD, snapshotDigest: SNAPSHOT });
+    const directory = {
+      manifest: { scan: { target: { kind: 'directory_snapshot', snapshotDigest: SNAPSHOT } } },
+    };
+    expect(scannedTarget(directory)).toEqual({ revision: '', snapshotDigest: SNAPSHOT });
+    expect(scannedTarget({})).toBeUndefined();
   });
 
   it("names a rejected save and the CLI's own failure message", () => {

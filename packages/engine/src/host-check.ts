@@ -304,7 +304,9 @@ const stateDirCheck: Check = ({ options, deps }) => {
 const checkoutCheck: Check = ({ options, deps }) => {
   if (!options.project) return undefined;
   const title = 'checkout';
-  const git = (...args: string[]) => deps.run('git', ['-C', options.project as string, ...args]);
+  // Repository-local config is not trusted: fsmonitor may name a hook, and this runs on the host.
+  const git = (...args: string[]) =>
+    deps.run('git', ['-c', 'core.fsmonitor=false', '-C', options.project as string, ...args]);
   const inside = git('rev-parse', '--is-inside-work-tree');
   if (inside.status !== 0 || inside.stdout.trim() !== 'true')
     return notOk(
@@ -325,7 +327,7 @@ const checkoutCheck: Check = ({ options, deps }) => {
       'common',
       title,
       detail,
-      'Commit or stash: the scan reads the committed revision.'
+      'cynos scans the working tree as a snapshot, not the commit, and keeps no knowledge-base cache for it; commit or stash to scan the commit.'
     );
   if (shallow)
     return notOk(

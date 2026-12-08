@@ -37,6 +37,7 @@ import {
   assetsDir,
   engine,
   EngineUnavailable,
+  hasEngine,
   type KnowledgeBaseStore,
   type RunFinish,
   type Runtime,
@@ -59,6 +60,7 @@ import {
   RUN_FILES,
   runsDir,
   scanSwitches,
+  sessionSwitches,
 } from '../settings';
 import type { Terminal } from '../terminal';
 import { findingRows, readFindings } from './scans';
@@ -345,6 +347,27 @@ export async function planScan(
     );
   const switches = scanSwitches(env);
   const buildKnowledgeBase = switches.knowledgeBase;
+  // The knowledge-base cache keeps one snapshot per commit; a checkout without one gets none.
+  if (buildKnowledgeBase && callsModel && !head)
+    notes.push(
+      'The checkout has no commit, so the knowledge-base cache is not kept: every scan of it builds the knowledge base from scratch.'
+    );
+  // A full scan of uncommitted changes is of the working tree: upstream records its snapshot. The
+  // note is advice, so an engine without the check (a test's fake) skips it.
+  if (
+    kind === 'full' &&
+    head &&
+    hasEngine('hasUncommittedChanges') &&
+    engine().hasUncommittedChanges(project)
+  ) {
+    const cache =
+      buildKnowledgeBase && callsModel
+        ? ', and the knowledge-base cache is read but not saved'
+        : '';
+    notes.push(
+      `The checkout has uncommitted changes, so the scan reviews the working tree: its results belong to that snapshot, not to ${head.slice(0, 12)}${cache}.`
+    );
+  }
 
   // What surrounds the scan: its prompt's addendum, the caller's inputs, its time limit, the
   // Docker host's paths.
@@ -513,7 +536,11 @@ function originRemote(project: string): string {
  *   anything else        failed in upstream
  */
 export function scannedRunFinish(result: ScanResult, stoppedBy: StopCause | undefined): RunFinish {
-  const size = runSize(result.knowledgeBase);
+  const size = {
+    ...runSize(result.knowledgeBase),
+    ...runReview(result.knowledgeBase),
+    ...runHelpers(result),
+  };
   if (result.outcome.scanStatus === 'completed') return { outcome: 'completed', ...size };
   if (stoppedBy === 'timeout')
     return { outcome: 'failed', errorKind: 'timed-out', error: result.outcome.reason, ...size };
@@ -542,6 +569,44 @@ function runSize(summary: Record<string, unknown> | undefined): Partial<RunFinis
   };
 }
 
+const object = (v: unknown): Record<string, unknown> | undefined =>
+  typeof v === 'object' && v !== null ? (v as Record<string, unknown>) : undefined;
+const numberOf = (v: unknown): number | undefined => (typeof v === 'number' ? v : undefined);
+
+/**
+ * The architecture review, from the knowledge base's summary: a full scan's review, or a diff's
+ * update of the threat model. Its size always; its rounds when it ran as an agent. Nothing when
+ * the build wrote no threat model (a failed review, a diff that kept the stored one as it was).
+ */
+function runReview(summary: Record<string, unknown> | undefined): Partial<RunFinish> {
+  const review =
+    summary?.['kind'] === 'diff'
+      ? object(object(summary['threat_model'])?.['review'])
+      : object(summary?.['architecture_review']);
+  const trustBoundaries = numberOf(review?.['trustBoundaries']);
+  const attackers = numberOf(review?.['attackers']);
+  if (trustBoundaries === undefined || attackers === undefined) return {};
+  const agent = object(review?.['agent']);
+  const rounds = numberOf(agent?.['rounds']);
+  const stopped = agent?.['roundsStopped'];
+  const refusedChanges = numberOf(agent?.['refusedChanges']);
+  return {
+    review: {
+      trustBoundaries,
+      attackers,
+      ...(rounds === undefined ? {} : { rounds }),
+      ...(typeof stopped === 'string' ? { stopped } : {}),
+      ...(refusedChanges === undefined ? {} : { refusedChanges }),
+    },
+  };
+}
+
+/** The helpers upstream's lead started, counted from Codex's sessions. */
+function runHelpers(result: ScanResult): Partial<RunFinish> {
+  const helpers = result.scannerRun?.helpers;
+  return helpers === undefined ? {} : { helpers };
+}
+
 /**
  * Whether this run is upstream's mock scan: CYNOS_SCAN_MOCK=1. A mock scan's findings are
  * synthetic, so it is not a scan option a user should find: it exists to test the CLI and its
@@ -559,6 +624,7 @@ export function scanConfig(
   runName: string
 ): ScanConfig {
   const hypothesisPackets = maxHypothesisPackets();
+  const session = sessionSwitches();
   return {
     runtime: plan.runtime,
     // upstream saves a mock scan's synthetic findings in the history it is given: in the user's own,
@@ -574,9 +640,12 @@ export function scanConfig(
     project: plan.project,
     runName,
     scannedSha: plan.head,
+    // Results stay on this machine, so a working tree's scan is as good as a commit's.
+    acceptsWorkingTree: true,
     knowledgeBase: '',
     buildKnowledgeBase: plan.buildKnowledgeBase,
     ...(hypothesisPackets !== undefined ? { maxHypothesisPackets: hypothesisPackets } : {}),
+    ...(session ? { session } : {}),
     ...(plan.cynosKey ? { cynosKey: plan.cynosKey } : {}),
     model: plan.model,
     effort: SCAN_EFFORT,
@@ -768,7 +837,9 @@ export function resultSummary(
     counts: result.counts ?? null,
     kind: plan.kind,
     diffBase: plan.diffBase || null,
-    scannedSha: plan.head || null,
+    // A working tree's scan is of its snapshot, not of the commit it started from.
+    scannedSha: result.target?.snapshotDigest ? null : plan.head || null,
+    snapshotDigest: result.target?.snapshotDigest || null,
     runtime: plan.runtime,
     project: plan.project,
     model: plan.model,
@@ -831,6 +902,8 @@ function printResult(terminal: Terminal, summary: Record<string, unknown>): void
   const scanDir = typeof summary['scanDir'] === 'string' ? summary['scanDir'] : undefined;
   const report = scanDir ? join(scanDir, 'report.md') : undefined;
   row('scan id', summary['scanId']);
+  if (summary['snapshotDigest'])
+    row('scanned', `the working tree, snapshot ${String(summary['snapshotDigest'])}`);
   row('report', report && existsSync(report) ? report : undefined);
   row('results', scanDir);
   row('SARIF', summary['sarif']);

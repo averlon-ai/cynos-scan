@@ -21,11 +21,30 @@
  * about the code only; they never say where a vulnerability is, except that a hypothesis packet's
  * brief asks its hypotheses as questions to settle.
  */
-import { citedPaths, roleOf, type ArchitectureReview } from './architecture';
-import { indexFiles, kbScript, shellWord, sinkKinds, type IndexInput } from './architecture-agent';
+import { namedPaths, type ArchitectureReview } from './architecture';
+import {
+  indexFiles,
+  kbScript,
+  readExec,
+  shellWord,
+  sinkKinds,
+  type IndexInput,
+} from './architecture-agent';
 import type { FunctionNode } from './code-graph';
 import { PRODUCT_KINDS, type FileRow } from './inventory';
 import { noul } from './jev';
+import { decidesAccess } from './labels';
+import {
+  CODE_EXECUTION_HOST_ROLE,
+  CREDENTIAL_HANDLING_ROLE,
+  IDENTITY_CHECK_ROLE,
+  PERMISSION_POLICY_ROLE,
+  rolesOf,
+  runsOnServer,
+  SERVER_ROUTES_ROLE,
+  STARTUP_ROLE,
+  type ArchitectureRole,
+} from './roles';
 import { BASELINE, type Entry, type PacketSpec, type SecretWindow } from './plan';
 import {
   briefSections,
@@ -43,9 +62,6 @@ export const BASELINE_CORE_TOKENS = 40_000;
 export const SECRET_TOKENS = 12_000;
 /** Files the map of a brief names; a packet's other labelled files are counted by directory. */
 export const MAX_LISTED = 120;
-/** The budget every read exec asks for in its `// @exec:` header. */
-export const READ_EXEC_TOKENS = 60_000;
-export const EXEC_HEADER = `// @exec: {"yield_time_ms": 60000, "max_output_tokens": ${READ_EXEC_TOKENS}}`;
 /** Rough, for numbered source. */
 const CHARS_PER_TOKEN = 3.5;
 /** A secret window longer than this is printed in several pieces. */
@@ -58,8 +74,6 @@ const MAX_CHAIN_SINKS = 4;
 const MAX_OUTSIDE_CALLS = 25;
 /** The threat model condensed into one brief. */
 const MAX_THREAT_CHARS = 32_000;
-export const APP_WIDE_CONTROLS =
-  'rate limiting, CSRF protection, cookie flags, security headers, CORS';
 /** The reader as a helper runs it, from the reader's directory as the scanner sees it. */
 export function reader(kbIndex: string): string {
   return `sh ${kbIndex}/kb`;
@@ -197,15 +211,33 @@ interface Ranked {
   score: number;
 }
 
-/** Security labels rank a file; a central architecture role and a design seed lift it. */
+/**
+ * The roles that lift a file in a brief: where the product starts and takes requests, who a
+ * caller is and what it may do, the credentials it keeps and the supplied code it runs.
+ */
+const CENTRAL_ROLES: readonly ArchitectureRole[] = [
+  STARTUP_ROLE,
+  SERVER_ROUTES_ROLE,
+  IDENTITY_CHECK_ROLE,
+  PERMISSION_POLICY_ROLE,
+  CREDENTIAL_HANDLING_ROLE,
+  CODE_EXECUTION_HOST_ROLE,
+];
+
+/**
+ * Security labels rank a file; a central architecture role of code that runs on the product's side
+ * and a design seed lift it. A browser page that defines front-end routes is not where requests
+ * are served, so its role lifts nothing.
+ */
 function ranker(input: BriefingInput): (path: string, seed: boolean) => Ranked {
   const sinks = sinkKinds(input);
-  const central = new Set(['startup', 'routes', 'access_control']);
   return (path, seed) => {
     const a = input.fileLabels.get(path);
-    const role = roleOf(input.roles.get(path));
+    const roles = rolesOf(input.roles.get(path));
+    const central =
+      runsOnServer(input.roles.get(path)) && roles.some(role => CENTRAL_ROLES.includes(role));
     const entries = input.entryFiles.get(path) ?? 0;
-    const access = noul(a, 'access_control') >= 0.5;
+    const access = decidesAccess(a);
     const caller = noul(a, 'untrusted_input') >= 0.5;
     const kinds = [...(sinks.get(path) ?? [])];
     const labels = [
@@ -213,7 +245,7 @@ function ranker(input: BriefingInput): (path: string, seed: boolean) => Ranked {
       caller ? 'input' : '',
       access ? 'access-control' : '',
       ...kinds.map(k => `sink:${k}`),
-      role ? `role:${role.role}` : '',
+      ...roles.map(role => `role:${role}`),
     ].filter(Boolean);
     const score =
       (seed ? 20 : 0) +
@@ -221,7 +253,7 @@ function ranker(input: BriefingInput): (path: string, seed: boolean) => Ranked {
       (access ? 6 : 0) +
       (caller ? 2 : 0) +
       kinds.length * 3 +
-      (role && central.has(role.role) ? 4 : 0);
+      (central ? 4 : 0);
     return { path, labels, score };
   };
 }
@@ -300,6 +332,54 @@ function mapLines(open: Ranked[], shared: Shared): { lines: string[]; paths: str
   return { lines, paths: listed.map(r => r.path) };
 }
 
+/** The labels of a boundary's parts, in the order the reviewer writes them (REVIEWER_TASK). */
+const BOUNDARY_PARTS = ['Crosses:', 'Expected:', 'Depends on:'] as const;
+
+/** One citation as the reviewer writes it after a boundary: "path:line" or "path:start-end". */
+const CITATION = /^\S+:\d+(?:-\d+)?$/;
+
+/**
+ * The citations that end a boundary's last part, apart from the part: "a (default off); b.
+ * src/x.go:4, src/y.go:9" gives the settings and the two citations. Nothing is split off unless
+ * every piece after the last sentence end is a citation.
+ */
+function trailingCitations(part: string): { text: string; citations: string } {
+  const text = part.trim().replace(/\.$/, '');
+  const end = text.lastIndexOf('. ');
+  const tail = end < 0 ? [] : text.slice(end + 2).split(/,\s*/);
+  return tail.length && tail.every(c => CITATION.test(c))
+    ? { text: text.slice(0, end), citations: tail.join(', ') }
+    : { text, citations: '' };
+}
+
+/**
+ * One trust boundary as an auditor should meet it. The reviewer writes
+ * "<actor> -> <component>. Crosses: … Expected: … Depends on: … <citations>", and printed like
+ * that the control reads as how the product behaves: a helper given "accepted only within the
+ * clock-skew window" took the check as done and missed a replay. So the same facts are printed as
+ * work: what the actor controls, the control as something to establish, and each condition it
+ * depends on as a case to test. A boundary without the three labels in order is printed as
+ * written.
+ */
+export function boundaryLines(boundary: string): string[] {
+  const at = BOUNDARY_PARTS.map(label => boundary.indexOf(label));
+  if (at.some((a, i) => a < 0 || (i > 0 && a < (at[i - 1] ?? 0)))) return [`- ${boundary}`];
+  const [crosses, expected, depends] = at as [number, number, number];
+  const part = (from: number, label: string, to?: number): string =>
+    boundary.slice(from + label.length, to).trim();
+  const { text: conditions, citations } = trailingCitations(part(depends, 'Depends on:'));
+  const flow = boundary.slice(0, crosses).trim().replace(/\.$/, '');
+  const none = /^nothing found\.?$/i.test(conditions);
+  return [
+    `- **${flow}**${citations ? ` (${citations})` : ''}`,
+    `  - The actor controls: ${part(crosses, 'Crosses:', expected)}`,
+    `  - To establish, not tested by the reviewer: ${part(expected, 'Expected:', depends)}`,
+    none
+      ? '  - The reviewer found no setting that decides this.'
+      : `  - Test with each of these at its default and at its other values: ${conditions}`,
+  ];
+}
+
 /**
  * The threat model as a helper needs it: whole, because whether a finding is real depends on
  * facts outside the packet. Who can call a route is decided by middleware the packet does not
@@ -307,6 +387,11 @@ function mapLines(open: Ranked[], shared: Shared): { lines: string[]; paths: str
  * the packet's own files dropped exactly those boundaries: the log packet saw no "/api is
  * admin-only" boundary and reported admin reads as cross-tenant leaks. So every list is given,
  * the boundaries and assumptions that cite the packet's files first.
+ *
+ * Attackers come before the boundaries: a review that names every component can outgrow
+ * MAX_THREAT_CHARS, and a cut at the end of the text then dropped the attackers a helper must name
+ * (the holder of a captured request, say). Over the limit, the
+ * boundaries and assumptions that name none of the packet's files are dropped from the end first.
  */
 export function threatModelSection(
   review: ArchitectureReview | undefined,
@@ -314,28 +399,57 @@ export function threatModelSection(
 ): string[] {
   if (!review) return [];
   const tm = review.threatModel;
-  const touches = (i: string): boolean => [...citedPaths(i)].some(p => files.has(p));
+  // An entry touches the packet when it names one of its files: by a `path:line` citation, or by
+  // the bare path a citation of a line no session was shown is cut to (cutInvalid). Each entry is
+  // matched once: shortening a long model asks again after every entry it drops.
+  const touched = new Map<string, boolean>();
+  const touches = (i: string): boolean => {
+    let named = touched.get(i);
+    if (named === undefined) {
+      named = [...namedPaths(i, files)].some(p => files.has(p));
+      touched.set(i, named);
+    }
+    return named;
+  };
   const mineFirst = (items: string[]): string[] => [
     ...items.filter(touches),
     ...items.filter(i => !touches(i)),
   ];
-  const list = (title: string, items: string[]): string[] =>
-    items.length ? ['', `### ${title}`, '', ...items.map(i => `- ${i}`)] : [];
-  const md = [
-    '## Threat model',
-    '',
-    'Whole, as the scan submits it. Before reporting, name the attacker as one of the attacker',
-    'capabilities below and confirm the boundaries in front of the code let that attacker reach it.',
-    '',
-    tm.summary,
-    ...list('Trust boundaries', mineFirst(tm.trustBoundaries)),
-    ...list('Attacker capabilities', tm.attackerCapabilities),
-    ...list('Security objectives', tm.securityObjectives),
-    ...list('Assumptions and discrepancies', mineFirst(tm.assumptions)),
-  ];
-  let text = md.join('\n');
-  if (text.length > MAX_THREAT_CHARS)
-    text = `${text.slice(0, MAX_THREAT_CHARS)}\n- … (cut; the whole model is in the knowledge base's threat-model file)`;
+  const list = (
+    title: string,
+    items: string[],
+    lines: (item: string) => string[] = i => [`- ${i}`]
+  ): string[] => (items.length ? ['', `### ${title}`, '', ...items.flatMap(lines)] : []);
+  const render = (boundaries: string[], assumptions: string[], note: string): string =>
+    [
+      '## Threat model',
+      '',
+      'Whole, as the scan submits it. Before reporting, name the attacker as one of the attacker',
+      'capabilities below and confirm the boundaries in front of the code let that attacker reach it.',
+      'A control named here is what the code is expected to enforce, written by a reviewer who did',
+      'not test it: whether it holds against each attacker is yours to establish.',
+      '',
+      tm.summary,
+      ...list('Attacker capabilities', tm.attackerCapabilities),
+      ...list('Trust boundaries', boundaries, boundaryLines),
+      ...list('Security objectives', tm.securityObjectives),
+      ...list('Assumptions and discrepancies', assumptions),
+      note,
+    ].join('\n');
+  const boundaries = mineFirst(tm.trustBoundaries);
+  const assumptions = mineFirst(tm.assumptions);
+  let text = render(boundaries, assumptions, '');
+  // Over the limit: drop what cites none of the packet's files, last first, assumptions before
+  // boundaries; cut the text only when that is not enough.
+  const cutNote = "\n- … (shortened; the whole model is in the knowledge base's threat-model file)";
+  while (text.length > MAX_THREAT_CHARS) {
+    const from = assumptions.some(i => !touches(i)) ? assumptions : boundaries;
+    const last = from.map(touches).lastIndexOf(false);
+    if (last < 0) break;
+    from.splice(last, 1);
+    text = render(boundaries, assumptions, cutNote);
+  }
+  if (text.length > MAX_THREAT_CHARS) text = `${text.slice(0, MAX_THREAT_CHARS)}${cutNote}`;
   return [text, ''];
 }
 
@@ -350,8 +464,7 @@ export function reading(kbIndex: string): string[] {
     '(about 3,000 lines at most), one command per `exec` whose first line is the header below:',
     '',
     '```js',
-    EXEC_HEADER,
-    `const r = await tools.exec_command({cmd: \`${KB} read a.py b.py:120-180 c.py\`, yield_time_ms: 60000, max_output_tokens: ${READ_EXEC_TOKENS}}); text(r.output);`,
+    ...readExec(`${KB} read a.py b.py:120-180 c.py`),
     '```',
     '',
     `- \`${KB} read <path>[:<start>-<end>] ...\` files or line ranges`,
@@ -407,12 +520,7 @@ function summarise(
  * One packet's brief: perspective, the hypotheses a hypothesis packet settles, threat model,
  * reading, map of other files, chains, core.
  */
-function packetBrief(
-  spec: PacketSpec,
-  owner: string | undefined,
-  shared: Shared,
-  hypotheses: Hypothesis[] = []
-): Brief {
+function packetBrief(spec: PacketSpec, shared: Shared, hypotheses: Hypothesis[] = []): Brief {
   const { input, byPath, fileOf, packetOf } = shared;
   const members = new Set(spec.review);
   const seeds = new Set(spec.seeds);
@@ -437,18 +545,8 @@ function packetBrief(
     '',
   ];
   if (spec.perspective) md.push(`Perspective: ${spec.perspective}`, '');
-  if (spec.attacker) md.push(`Attacker: ${spec.attacker}`, '');
+  if (spec.attackers.length) md.push('Attackers:', ...spec.attackers.map(a => `- ${a}`), '');
   md.push(...hypothesesToSettle(hypotheses));
-  // One packet owns application-wide controls, so packets whose perspective touches headers or
-  // cookies do not each report the same missing control.
-  if (owner)
-    md.push(
-      `Application-wide controls (${APP_WIDE_CONTROLS}): ` +
-        (spec.id === owner
-          ? 'this packet reports each one that is missing, once.'
-          : `reported by packet \`${owner}\`; do not report them here.`),
-      ''
-    );
   md.push(
     ...threatModelSection(input.review, members),
     ...reading(input.paths.kbIndex),
@@ -537,7 +635,7 @@ function hypothesisPacketSpecs(
       spec: {
         id: `hypotheses-${i + 1}`,
         perspective: [...new Set(briefs.map(b => b.perspective))].join(' '),
-        attacker: [...new Set(briefs.map(b => b.attacker))].join(' '),
+        attackers: [...new Set(briefs.map(b => b.attacker))].filter(Boolean),
         review: [
           ...new Set([
             ...seeds,
@@ -547,7 +645,6 @@ function hypothesisPacketSpecs(
         ].sort(),
         seeds,
         context: [],
-        ownsAppWide: false,
       },
       hypotheses,
     };
@@ -676,14 +773,13 @@ export function briefing(input: BriefingInput): Briefing {
   };
 
   // The briefs: the packets', the hypothesis packets' and the baseline auditor's.
-  const owner = spec.find(s => s.ownsAppWide)?.id;
   const hypothesis = hypothesisPacketSpecs(input);
   const specs = [...spec, ...hypothesis.map(h => h.spec)];
   const briefs = [
-    ...spec.map(s => ({ id: s.id, ...packetBrief(s, owner, shared) })),
+    ...spec.map(s => ({ id: s.id, ...packetBrief(s, shared) })),
     ...hypothesis.map(h => ({
       id: h.spec.id,
-      ...packetBrief(h.spec, owner, shared, h.hypotheses),
+      ...packetBrief(h.spec, shared, h.hypotheses),
     })),
     { id: BASELINE, ...baselineBrief(shared) },
   ];

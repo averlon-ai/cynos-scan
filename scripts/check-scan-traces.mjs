@@ -114,36 +114,52 @@ export function failedCalls(folders) {
   const failed = [];
   let calls = 0;
   for (const folder of folders)
-    for (const name of readdirSync(folder)
-      .filter(n => /^rollout-.*\.jsonl$/.test(n))
-      .sort()) {
-      // The session's first record names its agent; exec cells are followed to their end.
-      let agent = name;
-      const cells = execCells();
-      const record = call => {
+    for (const name of traceFiles(folder)) {
+      const trace = traceCalls(join(folder, name));
+      const agent = trace.session ? agentName(trace.session) : name;
+      for (const { kind, name: call, error } of trace.calls) {
         calls++;
-        if (call.error !== undefined)
-          failed.push({ id: `F${failed.length + 1}`, agent, trace: name, ...call });
-      };
-      for (const line of readFileSync(join(folder, name), 'utf8').split('\n')) {
-        if (!line) continue;
-        const { type, payload = {} } = JSON.parse(line);
-        if (type === 'session_meta') agent = agentName(payload);
-        cells.started(payload);
-        const call = endedCall(payload, cells);
-        if (call) record(call);
+        if (error !== undefined)
+          failed.push({ id: `F${failed.length + 1}`, agent, trace: name, kind, name: call, error });
       }
-      // A cell no wait ended is a call whose result the trace never shows.
-      cells.unfinished().forEach(record);
     }
   return { calls, failed };
+}
+
+/** The traces in a trace folder, by name, in the order Codex started their sessions. */
+export function traceFiles(folder) {
+  return readdirSync(folder)
+    .filter(n => /^rollout-.*\.jsonl$/.test(n))
+    .sort();
+}
+
+/**
+ * One trace's session (its session_meta, or undefined) and every call it records, in the order
+ * they ended: each with its kind, name and error (undefined when it succeeded), and for an exec
+ * cell the code it ran and its output. A cell no wait ended is a call whose result the trace never
+ * shows, so it comes last, as failed.
+ */
+export function traceCalls(path) {
+  let session;
+  const calls = [];
+  const cells = execCells();
+  for (const line of readFileSync(path, 'utf8').split('\n')) {
+    if (!line) continue;
+    const { type, payload = {} } = JSON.parse(line);
+    if (type === 'session_meta') session = payload;
+    cells.started(payload);
+    const call = endedCall(payload, cells);
+    if (call) calls.push(call);
+  }
+  calls.push(...cells.unfinished());
+  return { session, calls };
 }
 
 /**
  * A session's agent: a helper's path (/root/baseline_auditor), the lead, or another Codex session
  * by what started it (the architecture agent's is a `codex exec` session).
  */
-function agentName(session) {
+export function agentName(session) {
   if (session.agent_path) return session.agent_path;
   if (session.thread_source === 'security_scan') return 'lead';
   return `${session.originator ?? 'Codex'} session`;
@@ -191,52 +207,61 @@ const STILL_RUNNING = /^Script running with cell ID (\S+)/;
  *   wait (call C, {"cell_id": "214"}) → Script failed …
  *
  * exec's call is a custom tool call and wait's a function call; each answer names only its call's
- * id. So the calls are known by id (exec's, or wait's with the cell it names) and the yielded cells
- * by cell id, and a cell is one call, ended by whichever answer gives its result.
+ * id. So the calls are known by id (exec's, with the code it runs, or wait's with the cell it
+ * names) and the yielded cells by cell id, with their exec's code, and a cell is one call, ended by
+ * whichever answer gives its result.
  */
 function execCells() {
-  const calls = new Map(); // call id → the cell a wait names, or undefined for exec
-  const running = new Set(); // cells that yielded and no answer has ended yet
+  const calls = new Map(); // call id → { code } for exec, { cell } for a wait
+  const running = new Map(); // cells that yielded and no answer has ended yet → their code
   return {
     /** Notes a record that starts an exec or a wait. */
     started(payload) {
       if (payload.type === 'custom_tool_call' && payload.name === 'exec')
-        calls.set(payload.call_id, undefined);
+        calls.set(payload.call_id, { code: String(payload.input ?? '') });
       if (payload.type === 'function_call' && payload.name === 'wait')
-        calls.set(payload.call_id, String(jsonObject(payload.arguments ?? '')?.cell_id ?? ''));
+        calls.set(payload.call_id, {
+          cell: String(jsonObject(payload.arguments ?? '')?.cell_id ?? ''),
+        });
     },
     /** The exec cell a record ends, with its error when it failed, or undefined. */
     ended(payload) {
       const answer = ['custom_tool_call_output', 'function_call_output'].includes(payload.type);
       if (!answer || !calls.has(payload.call_id)) return undefined;
-      const cell = calls.get(payload.call_id);
+      const { code, cell } = calls.get(payload.call_id);
       calls.delete(payload.call_id);
       const output = contentText(payload.output);
       const yielded = STILL_RUNNING.exec(output);
       if (yielded) {
-        running.add(yielded[1]);
+        // A wait's answer yields a cell already running, whose code its exec gave.
+        if (!running.has(yielded[1])) running.set(yielded[1], code ?? '');
         return undefined;
       }
+      const ran = cell === undefined ? code : (running.get(cell) ?? '');
       running.delete(cell);
       return {
         kind: 'exec cell',
         name: cell === undefined ? 'exec' : `exec (cell ${cell})`,
         error: output.startsWith('Script completed') ? undefined : errorText(output),
+        code: ran,
+        output,
       };
     },
     /** The cells still running when the trace ends, as failed calls. */
     unfinished() {
-      return [...running].map(cell => ({
+      return [...running].map(([cell, code]) => ({
         kind: 'exec cell',
         name: `exec (cell ${cell})`,
         error: '(still running when the trace ends)',
+        code,
+        output: '',
       }));
     },
   };
 }
 
 /** The text of a tool result's content: a string, or a list of text parts. */
-function contentText(content) {
+export function contentText(content) {
   if (typeof content === 'string') return content;
   return (content ?? []).map(part => part.text ?? '').join('\n');
 }
@@ -333,7 +358,11 @@ function stagesUnder(dir) {
 
 /** Every file under `root`, by its path relative to it. */
 function filesUnder(root, dir = root) {
-  return readdirSync(dir, { withFileTypes: true }).flatMap(e =>
+  // In name order: readdir's order is the filesystem's (sorted on APFS, hashed on ext4).
+  const entries = readdirSync(dir, { withFileTypes: true }).sort((a, b) =>
+    a.name < b.name ? -1 : a.name > b.name ? 1 : 0
+  );
+  return entries.flatMap(e =>
     e.isDirectory() ? filesUnder(root, join(dir, e.name)) : [relative(root, join(dir, e.name))]
   );
 }
@@ -505,7 +534,7 @@ function unaccounted(answer, failed) {
 }
 
 /** A package's directory, found by walking the node_modules directories Node would search. */
-function packageDir(from, name) {
+export function packageDir(from, name) {
   for (const dir of createRequire(join(from, 'noop.js')).resolve.paths(name) ?? []) {
     const candidate = join(dir, name);
     if (existsSync(join(candidate, 'package.json'))) return realpathSync(candidate);

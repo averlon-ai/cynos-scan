@@ -26,9 +26,9 @@ export const ENVIRONMENT: [name: string, effect: string][] = [
   ['CYNOS_SCAN_RUNTIME', 'The default runtime: native (default) or docker.'],
   ['CYNOS_LOG_LEVEL', 'debug for diagnostics; passed to upstream as CODEX_SECURITY_LOG_LEVEL.'],
   ['CYNOS_CREDENTIAL_STORE', 'keychain (default where available) or file.'],
-  ['CYNOS_NO_UPDATE_NOTICE', 'Set to turn off the daily update notice.'],
-  ['NO_UPDATE_NOTIFIER', 'Set to turn off the daily update notice.'],
-  ['CI', 'Set in CI: no prompts, no live view, no update notice.'],
+  ['CYNOS_NO_UPDATE_NOTICE', 'Set to turn off the daily update prompt and notice.'],
+  ['NO_UPDATE_NOTIFIER', 'Set to turn off the daily update prompt and notice.'],
+  ['CI', 'Set in CI: no prompts, no live view, no update prompt or notice.'],
   ['NO_COLOR', 'Set to turn off colour.'],
   [
     'CODEX_SECURITY_STATE_DIR',
@@ -65,18 +65,38 @@ export function scanSwitches(env: NodeJS.ProcessEnv = process.env): {
   knowledgeBase: boolean;
 } {
   return {
-    judge: !switchedOff(env, 'CYNOS_SCAN_NO_JUDGE'),
-    routing: !switchedOff(env, 'CYNOS_SCAN_NO_ROUTING'),
-    knowledgeBase: !switchedOff(env, 'CYNOS_SCAN_NO_KNOWLEDGE_BASE'),
+    judge: !switchSet(env, 'CYNOS_SCAN_NO_JUDGE'),
+    routing: !switchSet(env, 'CYNOS_SCAN_NO_ROUTING'),
+    knowledgeBase: !switchSet(env, 'CYNOS_SCAN_NO_KNOWLEDGE_BASE'),
   };
 }
 
 /**
- * Set to 1 turns the switch off; any other value is a typo that would run the scan with it on, so
- * it is refused. Empty is unset, as for every variable the CLI reads (CYNOS_SCAN_RUNTIME, NO_COLOR):
+ * The two settings of every Codex session a scan starts, turned back: by default a session's
+ * thinking is forwarded to its model and Codex's web search tool is left out of its requests.
+ * CYNOS_SCAN_NO_FORWARD_REASONING=1 stops the forwarding, and CYNOS_SCAN_WEB_SEARCH=1 keeps the
+ * tool. Unset when neither is given. Undocumented on purpose (not in ENVIRONMENT), like the scan's
+ * other switches: they exist for benchmarks and comparisons, and a user's scan should run with
+ * the defaults.
+ */
+export function sessionSwitches(
+  env: NodeJS.ProcessEnv = process.env
+): { forwardReasoning?: boolean; webSearch?: boolean } | undefined {
+  const noForwarding = switchSet(env, 'CYNOS_SCAN_NO_FORWARD_REASONING');
+  const webSearch = switchSet(env, 'CYNOS_SCAN_WEB_SEARCH');
+  if (!noForwarding && !webSearch) return undefined;
+  return {
+    ...(noForwarding ? { forwardReasoning: false } : {}),
+    ...(webSearch ? { webSearch } : {}),
+  };
+}
+
+/**
+ * Whether a switch's variable is set: 1 sets it, and any other value is a typo that would run the
+ * scan without it, so it is refused. Empty is unset, as for every variable the CLI reads (CYNOS_SCAN_RUNTIME, NO_COLOR):
  * a workflow that maps an optional input to the variable sets it to "" when the input is not given.
  */
-function switchedOff(env: NodeJS.ProcessEnv, name: string): boolean {
+function switchSet(env: NodeJS.ProcessEnv, name: string): boolean {
   const value = env[name];
   if (!value) return false;
   if (value === '1') return true;
@@ -101,7 +121,7 @@ export function upstreamLogLevel(env: NodeJS.ProcessEnv, verbose: boolean): stri
   return env['CYNOS_LOG_LEVEL'] || (verbose ? 'debug' : undefined);
 }
 
-/** In CI: no prompts, no live view, no update notice. */
+/** In CI: no prompts, no live view, no update prompt or notice. */
 export function inCI(env: NodeJS.ProcessEnv = process.env): boolean {
   return Boolean(env['CI']) && env['CI'] !== 'false' && env['CI'] !== '0';
 }

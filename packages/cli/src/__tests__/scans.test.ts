@@ -62,6 +62,9 @@ function stateWithScans(): string {
     writeFileSync(join(runDir, 'cli.log'), `info ${runtime} scan started\ninfo done\n`);
     utimesSync(join(runDir, 'cli-result.json'), seconds, seconds);
     linkScanId(runDir, id);
+    // The newest run dir is the one with the latest mtime; both are written within the same
+    // millisecond, so each gets its own rather than the order they were written in.
+    utimesSync(runDir, seconds, seconds);
     return runDir;
   };
   scan('cynos-scan-20261119082826-580601', NATIVE_ID, 'native', 1_700_000_000);
@@ -100,6 +103,30 @@ describe('scans list', () => {
     expect(docker).toContain('docker');
     expect(docker).toContain('3 (2 high)');
     expect(docker).toContain(`/repos/dsvw @ ${'a'.repeat(12)}`);
+  });
+
+  test('names a scan of the working tree by its snapshot, not by a commit', async () => {
+    const stateDir = stateWithScans();
+    const runDir = join(stateDir, 'averlon', 'scans', 'cynos-scan-20261119090000-aa11bb');
+    const snapshotDigest = `codex-security-snapshot/v1:sha256:${'0123456789ab'.repeat(5)}0123`;
+    writeFileSync(
+      join(runDir, 'cli-result.json'),
+      JSON.stringify({
+        scanId: DOCKER_ID,
+        scanStatus: 'completed',
+        runtime: 'docker',
+        kind: 'full',
+        project: '/repos/dsvw',
+        scannedSha: null,
+        snapshotDigest,
+      })
+    );
+    const { stdout } = await captureOutput(() => run(['scans', 'list'], env()));
+    const docker = stdout.split('\n').find(line => line.startsWith(DOCKER_ID))!;
+    expect(docker).toContain('/repos/dsvw @ working tree 0123456789ab');
+    const listed = await captureOutput(() => run(['scans', 'list', '--json'], env()));
+    const { scans } = JSON.parse(listed.stdout) as { scans: Record<string, unknown>[] };
+    expect(scans[0]).toMatchObject({ scannedSha: null, snapshotDigest });
   });
 
   test("a mock scan is marked by upstream's --mock in run.json, on the docker runtime too", async () => {

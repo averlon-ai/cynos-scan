@@ -32,6 +32,7 @@ import {
   C_UPSTREAM,
   COMPACT_PROMPT,
   DEFAULT_MODEL,
+  FORWARD_REASONING_HEADER,
   JUDGE_HEADER,
   TASK_ROUTE_HEADER,
   KEY_VARIABLE,
@@ -151,26 +152,32 @@ describe('dockerScanCommand', () => {
     expect(args.join(' ')).not.toContain(`${KEY_VARIABLE}=`);
   });
 
-  it('turns the judge on with its one HTTP header by default', () => {
+  it('sends one HTTP header by default: thinking is forwarded, and the judge is left to cynos', () => {
     const table = command().find(arg => arg.startsWith('model_providers.cynos='));
-    expect(table).toContain(`http_headers={"${JUDGE_HEADER}"="on"}`);
+    expect(table).toContain(`http_headers={"${FORWARD_REASONING_HEADER}"="on"}`);
     expect(table!.match(/x-(cy|bf)-/g)).toHaveLength(1);
+    expect(table).not.toContain(JUDGE_HEADER);
   });
 
   it.each(['x-bf-', 'route', 'routing', '"off"', 'judge-off'])(
     'sends no other cynos override by default (%s)',
     forbidden =>
-      expect(command().join(' ').toLowerCase().replaceAll(JUDGE_HEADER, '')).not.toContain(
-        forbidden
-      )
+      expect(
+        command()
+          .join(' ')
+          .toLowerCase()
+          .replaceAll(JUDGE_HEADER, '')
+          .replaceAll(FORWARD_REASONING_HEADER, '')
+      ).not.toContain(forbidden)
   );
 
   it('switches the judge and task routing off only when asked', () => {
     const table = (options: Partial<ScanOptions>) =>
       command(options).find(arg => arg.startsWith('model_providers.cynos='));
-    expect(table({ judge: false })).toContain(`http_headers={"${JUDGE_HEADER}"="off"}`);
+    const forward = `"${FORWARD_REASONING_HEADER}"="on"`;
+    expect(table({ judge: false })).toContain(`http_headers={"${JUDGE_HEADER}"="off",${forward}}`);
     expect(table({ judge: false, taskRouting: false })).toContain(
-      `http_headers={"${JUDGE_HEADER}"="off","${TASK_ROUTE_HEADER}"="off"}`
+      `http_headers={"${JUDGE_HEADER}"="off","${TASK_ROUTE_HEADER}"="off",${forward}}`
     );
   });
 
@@ -403,8 +410,8 @@ describe('entrypoint.sh', () => {
     ['export', '/scan/out/scan'],
     ['scan', '--mock'],
     ['scan', '--dry-run'],
-  ])('runs %s %s without a key', (...args) => {
-    const result = run(args);
+  ])('runs %s %s without a key', (command, arg) => {
+    const result = run([command, arg]);
     expect(result.status).toBe(0);
     expect(result.stdout).toContain('key=none');
   });

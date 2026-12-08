@@ -1,4 +1,5 @@
 import { describe, it, expect } from 'bun:test';
+import { expectGolden } from './golden';
 import { spawnSync } from 'node:child_process';
 import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -21,13 +22,14 @@ import {
 import { loadReview, REVIEW_FILE, reuseReview, saveReview } from '../knowledge-base/stored-review';
 import {
   chains,
-  EXEC_HEADER,
   notReviewed,
   printPiece,
   secretPieces,
   threatModelSection,
+  boundaryLines,
 } from '../knowledge-base/briefing';
 import type { ArchitectureReview } from '../knowledge-base/architecture';
+import { EXEC_HEADER } from '../knowledge-base/architecture-agent';
 import {
   DockerRuntime,
   DOCKER_PATHS,
@@ -70,15 +72,29 @@ import {
   assignFiles,
   callGraphHubs,
   checkedDesign,
+  coverageLine,
   designPackets,
   entryPoints,
+  FILE_QUESTIONS,
+  FILE_SWEEP_QUESTIONS,
+  FUNCTION_QUESTIONS,
   membershipQuestions,
   packetSpec,
+  planScan,
+  seedLeftOut,
   sinkFunctions,
   type Entry,
   type Packet,
   type Repository,
 } from '../knowledge-base/plan';
+import { ACCESS_CONTROL_LABEL, countsAsSink, UNCOUNTED_SINKS } from '../knowledge-base/labels';
+import {
+  ARCHITECTURE_ROLES,
+  RUNS_IN,
+  RUNS_IN_BUILD,
+  RUNS_IN_CLIENT,
+  RUNS_IN_SERVER,
+} from '../knowledge-base/roles';
 
 const numbered = (n: number, prefix = 'line') =>
   Array.from({ length: n }, (_, i) => `${prefix} ${i + 1}`).join('\n');
@@ -850,6 +866,28 @@ describe('code graph', () => {
 });
 
 describe('plan', () => {
+  it('asks one yes/no question per role the build reads, and the access-control question under the name it reads', () => {
+    for (const role of ARCHITECTURE_ROLES) expect(FILE_SWEEP_QUESTIONS[role]?.type).toBe('noul');
+    expect(Object.keys(FILE_QUESTIONS)).toContain(ACCESS_CONTROL_LABEL);
+  });
+
+  it('asks where a file runs as a choice, with the answers the build reads', () => {
+    expect(FILE_SWEEP_QUESTIONS[RUNS_IN]?.type).toBe('choice');
+    expect(Object.keys(FILE_SWEEP_QUESTIONS[RUNS_IN]?.criteria ?? {}).sort()).toEqual(
+      [RUNS_IN_BUILD, RUNS_IN_CLIENT, RUNS_IN_SERVER].sort()
+    );
+  });
+
+  it('counts every sink the question can answer, apart from the ones named as uncounted', () => {
+    const kinds = Object.keys(FUNCTION_QUESTIONS['sink']?.criteria ?? {});
+    // The uncounted answers are the question's own: one renamed there would count unnoticed.
+    expect(UNCOUNTED_SINKS.filter(kind => !kinds.includes(kind))).toEqual([]);
+    expect(kinds.filter(countsAsSink)).toEqual(kinds.filter(k => !UNCOUNTED_SINKS.includes(k)));
+    expect(kinds.filter(countsAsSink).length).toBeGreaterThan(0);
+    // A function the model gave no kind counts as none.
+    expect(countsAsSink('')).toBe(false);
+  });
+
   const repo: Repository = {
     rows: [],
     product: [row('app/routes.py', numbered(10, 'route')), row('app/db.py', numbered(10, 'db'))],
@@ -914,7 +952,48 @@ describe('plan', () => {
     ]);
   });
 
-  it('checks a design: product seeds only, unique ids, exactly one owner of app-wide controls', () => {
+  it('seeds what a design left out in the packet nearest by directory, and reports each placement', () => {
+    const packet = (id: string, seeds: string[]): Packet => ({
+      id,
+      perspective: '',
+      attackers: [],
+      seeds,
+      criteria: 'x',
+      context: [],
+    });
+    const designed = [
+      packet('auth', ['plugins/hmac/access.lua', 'plugins/jwt/handler.lua']),
+      packet('admin', ['api/routes/consumers.lua']),
+    ];
+    const { packets, placed } = seedLeftOut(designed, [
+      // A boundary one of whose cited files is a seed is met.
+      ['plugins/hmac/schema.lua', 'plugins/hmac/access.lua'],
+      // A boundary no packet seeds: its first cited file goes to the packet under the same directory.
+      ['api/routes/plugins.lua', 'api/init.lua'],
+      // A boundary's cited file, placed beside its plugin's siblings.
+      ['plugins/acme/handler.lua'],
+      // A boundary that cites no product file asks for nothing.
+      [],
+    ]);
+    expect(placed).toEqual([
+      { file: 'api/routes/plugins.lua', packet: 'admin' },
+      { file: 'plugins/acme/handler.lua', packet: 'auth' },
+    ]);
+    expect(packets.map(p => p.seeds)).toEqual([
+      ['plugins/hmac/access.lua', 'plugins/jwt/handler.lua', 'plugins/acme/handler.lua'],
+      ['api/routes/consumers.lua', 'api/routes/plugins.lua'],
+    ]);
+    // The design given is not changed.
+    expect(designed[0]?.seeds).toHaveLength(2);
+    expect(coverageLine({ boundaries: 3, placed })).toBe(
+      'coverage: 3 boundaries; 2 the design seeded nowhere, placed by the build: api/routes/plugins.lua -> admin, plugins/acme/handler.lua -> auth'
+    );
+    expect(coverageLine({ boundaries: 3, placed: [] })).toBe(
+      'coverage: 3 boundaries; the design seeded a cited file of each'
+    );
+  });
+
+  it('checks a design: product seeds only, unique ids', () => {
     const product = new Set(['app/auth.py', 'app/files.py']);
     const packets = checkedDesign(
       {
@@ -935,9 +1014,9 @@ describe('plan', () => {
       8,
       product
     );
-    expect(packets.map(p => [p.id, p.seeds, p.ownsAppWide])).toEqual([
-      ['files', ['app/files.py'], false],
-      ['files-x', ['app/auth.py'], true],
+    expect(packets.map(p => [p.id, p.seeds])).toEqual([
+      ['files', ['app/files.py']],
+      ['files-x', ['app/auth.py']],
     ]);
     const design = (packet: Record<string, unknown>) => ({ packets: [{ id: 'a', ...packet }] });
     expect(() =>
@@ -946,6 +1025,32 @@ describe('plan', () => {
     expect(() => checkedDesign(design({ seed_review_files: ['app/auth.py'] }), 8, product)).toThrow(
       'membership criteria'
     );
+  });
+
+  it("keeps every attacker a design gives a packet, as the review's capabilities name them", () => {
+    const [packet] = checkedDesign(
+      {
+        packets: [
+          {
+            id: 'auth',
+            attackers: [
+              'An unauthenticated remote client, through the proxy listeners',
+              'The holder of a captured signed request, who lacks the signing secret',
+              '  ',
+              7,
+            ],
+            seed_review_files: ['app/auth.py'],
+            membership_criteria: 'auth',
+          },
+        ],
+      },
+      8,
+      new Set(['app/auth.py'])
+    );
+    expect(packet?.attackers).toEqual([
+      'An unauthenticated remote client, through the proxy listeners',
+      'The holder of a captured signed request, who lacks the signing secret',
+    ]);
   });
 
   it('puts a file in every packet it meets, its likeliest when it meets none, and leaves none out', () => {
@@ -988,11 +1093,10 @@ describe('plan', () => {
     const packet: Packet = {
       id: 'p',
       perspective: '',
-      attacker: '',
+      attackers: [],
       seeds: ['a/1'],
       criteria: '',
       context: ['a/1', 'z/9'],
-      ownsAppWide: true,
     };
     const files = Array.from({ length: 500 }, (_, i) => `a/${i}`);
     const spec = packetSpec([packet], new Map([['p', new Set(files)]]));
@@ -1023,6 +1127,34 @@ describe('briefing', () => {
     ]);
   });
 
+  it('prints a boundary as work for the auditor: what the actor controls, what to establish, what to test', () => {
+    expect(
+      boundaryLines(
+        'Payment provider, or anyone who can reach the endpoint -> webhook receiver. Crosses: the JSON body, the signature and timestamp headers. Expected: an order is marked paid only by a message the provider sent, once, and recently. Depends on: WEBHOOK_SECRET (unset: no signature check); tolerance_seconds (default 300). billing/webhook.go:88, billing/config.go:30-41'
+      )
+    ).toEqual([
+      '- **Payment provider, or anyone who can reach the endpoint -> webhook receiver** (billing/webhook.go:88, billing/config.go:30-41)',
+      '  - The actor controls: the JSON body, the signature and timestamp headers.',
+      '  - To establish, not tested by the reviewer: an order is marked paid only by a message the provider sent, once, and recently.',
+      '  - Test with each of these at its default and at its other values: WEBHOOK_SECRET (unset: no signature check); tolerance_seconds (default 300)',
+    ]);
+    // No deciding setting, and no citations to split off.
+    expect(
+      boundaryLines(
+        'Author of a file -> decoder. Crosses: the bytes. Expected: decoding stays in bounds. Depends on: nothing found.'
+      )
+    ).toEqual([
+      '- **Author of a file -> decoder**',
+      '  - The actor controls: the bytes.',
+      '  - To establish, not tested by the reviewer: decoding stays in bounds.',
+      '  - The reviewer found no setting that decides this.',
+    ]);
+    // Not in the reviewer's form: as written.
+    expect(boundaryLines('Client -> key check (plugins/p0/handler.lua:2)')).toEqual([
+      '- Client -> key check (plugins/p0/handler.lua:2)',
+    ]);
+  });
+
   it('gives a helper the whole threat model, its own boundaries first', () => {
     const review = {
       threatModel: {
@@ -1046,6 +1178,49 @@ describe('briefing', () => {
     expect(text.indexOf('Log reads')).toBeLessThan(text.indexOf('/api admin surface'));
     expect(text).toContain('### Attacker capabilities');
     expect(text).toContain('### Security objectives');
+  });
+
+  it('keeps every attacker when a long model is shortened, dropping unrelated boundaries first', () => {
+    const boundaries = Array.from(
+      { length: 400 },
+      (_, i) =>
+        `Client -> plugin ${i}: its own credential check, at length (plugins/p${i}/handler.lua:1)`
+    );
+    const review = {
+      threatModel: {
+        origin: 'generated',
+        summary: 'A gateway.',
+        scope: { includePaths: ['.'], summary: '' },
+        assets: [],
+        trustBoundaries: boundaries,
+        attackerCapabilities: ['Holder of a captured signed request, who lacks the signing secret'],
+        securityObjectives: ['Every plugin checks its credential'],
+        assumptions: [],
+      },
+      effectiveResources: [],
+      resolvedQuestions: [],
+    } as unknown as ArchitectureReview;
+    const text = threatModelSection(review, new Set(['plugins/p399/handler.lua'])).join('\n');
+    expect(text.length).toBeLessThan(33_000);
+    expect(text).toContain('Holder of a captured signed request');
+    expect(text).toContain('### Security objectives');
+    // The packet's own boundary stays, though it was the last of four hundred.
+    expect(text).toContain('plugin 399:');
+    // So does one that names the packet's file only by its bare path, as a citation of a line no
+    // session was shown is cut to.
+    const bare = {
+      ...review,
+      threatModel: {
+        ...review.threatModel,
+        trustBoundaries: boundaries.map(t => t.replace(/(plugins\/p399\/handler\.lua):\d+/, '$1')),
+      },
+    } as ArchitectureReview;
+    const cut = threatModelSection(bare, new Set(['plugins/p399/handler.lua'])).join('\n');
+    expect(cut.length).toBeLessThan(33_000);
+    expect(cut).toContain('plugin 399:');
+    expect(text.indexOf('### Attacker capabilities')).toBeLessThan(
+      text.indexOf('### Trust boundaries')
+    );
   });
 
   it('names exactly the files the scan does not review, never a whole directory for one file', () => {
@@ -1197,7 +1372,8 @@ describe('buildKnowledgeBase', () => {
     const kb = join(work, KNOWLEDGE_BASE_INDEX);
     const brief = (id: string) => readFileSync(join(kb, 'packets', `${id}.md`), 'utf8');
     expect(brief('injection')).toContain(EXEC_HEADER);
-    expect(brief('injection')).toContain('reported by packet `auth`');
+    // No packet owns application-wide controls: no brief tells a helper to leave them to another.
+    expect(brief('injection')).not.toContain('do not report them here');
     expect(brief('injection')).toMatch(/==> app\/db.py \(lines 1-2\) <==\n\s+1\tdef find/);
     expect(brief('auth')).toContain('-> `app.db.find` (app/db.py:1, database)');
     expect(brief('baseline')).toContain('==> tests/test_login.py (lines 1-1) <==');
@@ -1321,5 +1497,188 @@ describe('cache pruning', () => {
       existsSync(join(dir, 'graph-aa.json')),
       existsSync(join(dir, 'graph-bb.json')),
     ]).toEqual([false, true]);
+  });
+});
+
+/**
+ * The packet designer's prompt, as a golden file. The designer gets one call: its rules (the system
+ * message) and a digest the build assembles from the threat model, the labels and the code graph
+ * (the user message). The digest is built in several functions and decides which files the
+ * designer can know of, so only the assembled text shows what the designer reads; a change to any
+ * part of it shows in review as a diff of the fixture (golden.ts).
+ *
+ * The repository is the small document-sharing service the architecture agent's golden prompts
+ * use. Its threat model, as the review model answers here, names the session check and nothing
+ * else: the handler that checks access itself and the job that runs a command reach the designer
+ * only as lines of the file cards, with their labels.
+ */
+describe("the packet designer's prompt", () => {
+  const files: [path: string, kind: string, text: string][] = [
+    [
+      'README.md',
+      'docs',
+      '# Sharebox\n\nA service where signed-in users upload documents and share them by link.\nIt runs as one container behind a reverse proxy; documents are stored on a volume.\n',
+    ],
+    ['requirements.txt', 'config', 'flask==3.0.3\npsycopg==3.2.1\n'],
+    [
+      'src/server.py',
+      'code',
+      'from flask import Flask\nfrom routes import register\nfrom config import load\n\ndef main():\n    app = Flask(__name__)\n    register(app, load())\n    app.run(host="0.0.0.0", port=8080)\n',
+    ],
+    [
+      'src/routes.py',
+      'code',
+      'from handlers import download, share\nfrom auth.session import require_user\n\ndef register(app, settings):\n    app.add_url_rule("/d/<doc>", view_func=download.get)\n    app.add_url_rule("/share", view_func=require_user(share.create), methods=["POST"])\n',
+    ],
+    [
+      'src/config.py',
+      'code',
+      'import os\n\ndef load():\n    return {"public_links": os.environ.get("PUBLIC_LINKS", "off"), "root": "/data"}\n',
+    ],
+    [
+      'src/auth/session.py',
+      'code',
+      'from flask import request, abort\n\ndef require_user(view):\n    def checked(*args):\n        if not request.cookies.get("sid"):\n            abort(401)\n        return view(*args)\n    return checked\n',
+    ],
+    [
+      'src/handlers/download.py',
+      'code',
+      'from flask import request, send_file\n\ndef get(doc):\n    return send_file("/data/" + doc)\n',
+    ],
+    [
+      'src/handlers/share.py',
+      'code',
+      'from flask import request, abort\nfrom db import store\n\ndef create():\n    doc = store.find(request.form["doc"])\n    if doc.owner != request.user:\n        abort(403)\n    return store.link(doc)\n',
+    ],
+    [
+      'src/jobs/convert.py',
+      'code',
+      'import subprocess\n\ndef run(path, fmt):\n    return subprocess.run(["convert", path, fmt])\n',
+    ],
+    [
+      'src/db/store.py',
+      'code',
+      'import psycopg\n\ndef find(doc):\n    return psycopg.connect().execute("select * from docs where id = %s", [doc])\n\ndef link(doc):\n    return "/d/" + doc.id\n',
+    ],
+    ['src/util/text.py', 'code', 'def slug(name):\n    return name.lower().replace(" ", "-")\n'],
+    ['deploy/compose.yml', 'config', 'services:\n  sharebox:\n    ports: ["8080:8080"]\n'],
+    ['tests/test_session.py', 'test', 'def test_require_user():\n    assert True\n'],
+  ];
+  const rows = files.map(([path, kind, text]) => row(path, text, kind));
+  const product = rows.filter(r => r.kind === 'code' || r.kind === 'config');
+  const fn = (qn: string, path: string, start: number, end: number) => ({
+    qn,
+    name: qn.split('.').pop() ?? qn,
+    path,
+    start,
+    end,
+  });
+  const repo: Repository = {
+    rows,
+    product,
+    functions: [
+      fn('server.main', 'src/server.py', 5, 8),
+      fn('routes.register', 'src/routes.py', 4, 6),
+      fn('config.load', 'src/config.py', 3, 4),
+      fn('session.require_user', 'src/auth/session.py', 3, 8),
+      fn('download.get', 'src/handlers/download.py', 3, 4),
+      fn('share.create', 'src/handlers/share.py', 4, 8),
+      fn('convert.run', 'src/jobs/convert.py', 3, 4),
+      fn('store.find', 'src/db/store.py', 3, 4),
+      fn('store.link', 'src/db/store.py', 6, 7),
+    ],
+    calls: [
+      ['server.main', 'routes.register'],
+      ['share.create', 'store.find'],
+      ['share.create', 'store.link'],
+      ['download.get', 'store.find'],
+    ],
+    tokens: new Map(product.map(r => [r.path, Math.ceil((r.text ?? '').length / 3.5)])),
+  };
+  // The labels, as the decision model would answer for this repository.
+  const entryFunctions = new Set(['server.main', 'download.get', 'share.create']);
+  const sinkOf: Record<string, string> = {
+    'download.get': 'filesystem',
+    'convert.run': 'execution',
+    'store.find': 'database',
+  };
+  const roleOf: Record<string, string> = {
+    'README.md': 'architecture_docs',
+    'src/server.py': 'startup',
+    'src/routes.py': 'server_routes',
+    'src/config.py': 'configuration',
+    'src/auth/session.py': 'identity_check',
+    'src/db/store.py': 'data_store',
+    'deploy/compose.yml': 'deployment',
+  };
+  const answers = (name: string, state: Record<string, unknown>) => {
+    const path = String(state['path']);
+    const func = state['function'] as string | undefined;
+    if (name === 'sink') return pick((func && sinkOf[func]) || 'none');
+    if ((ARCHITECTURE_ROLES as readonly string[]).includes(name))
+      return yes(roleOf[path] === name ? 0.9 : 0);
+    if (name === 'embedded_secret') return yes(0);
+    if (name === 'entry_point')
+      return yes(
+        func ? (entryFunctions.has(func) ? 0.9 : 0) : /server|routes|handlers/.test(path) ? 0.9 : 0
+      );
+    if (name === 'untrusted_input') return yes(/handlers|session/.test(path) ? 0.9 : 0);
+    if (name === 'access_control') return yes(/session|share/.test(path) ? 0.9 : 0);
+    if (name === 'attack_path') return yes(/handlers|session|convert|store/.test(path) ? 0.9 : 0.1);
+    if (name.startsWith('in_')) return yes(0.6);
+    return yes(0);
+  };
+  const review = {
+    threatModel: {
+      summary: 'Sharebox stores documents and serves them to signed-in users (README.md:3).',
+      trustBoundaries: [
+        'Signed-in user -> session check. Crosses: the sid cookie. Expected: a request acts only as the user who signed in. Depends on: nothing found. src/auth/session.py:3-8',
+      ],
+      attackerCapabilities: [
+        "Anonymous internet client. Holds: any request to the listener. Lacks: a session. Enters at: the session check. Gains if a boundary fails: a user's documents.",
+      ],
+    },
+  };
+  const design = {
+    packets: [
+      {
+        id: 'sessions',
+        perspective: 'Who a request acts as',
+        attackers: ['Anonymous internet client'],
+        seed_review_files: ['src/auth/session.py', 'src/handlers/share.py'],
+        membership_criteria: 'decides who a request acts as',
+      },
+      {
+        id: 'files-and-commands',
+        perspective: 'What a request can read or run',
+        attackers: ['Anonymous internet client'],
+        seed_review_files: ['src/handlers/download.py', 'src/jobs/convert.py'],
+        membership_criteria: 'reads files or runs commands for a caller',
+      },
+    ],
+  };
+
+  it('is the rules and the digest, as the golden file holds them', async () => {
+    const client = new CynosDecisions(
+      'sk-test',
+      1,
+      fakeFetch((_url, body) => decisionFor(body, answers)),
+      async () => {}
+    );
+    const designCalls: { system: string; user: string }[] = [];
+    const cynos = {
+      chatJson: async (_model: string, system: string, user: string): Promise<string> => {
+        if (!system.startsWith('You design the work split')) return JSON.stringify(review);
+        designCalls.push({ system, user });
+        return JSON.stringify(design);
+      },
+    };
+    const plan = await planScan(client, cynos, repo, () => {});
+    expect(designCalls).toHaveLength(1);
+    expect(plan.spec.map(p => p.id).sort()).toEqual(['files-and-commands', 'sessions']);
+    expectGolden(
+      join(import.meta.dir, 'fixtures', 'packet-design.golden.md'),
+      `# System message\n\n${designCalls[0]?.system}\n\n# User message\n\n${designCalls[0]?.user}\n`
+    );
   });
 });

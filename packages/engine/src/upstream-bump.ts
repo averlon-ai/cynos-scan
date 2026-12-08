@@ -243,7 +243,7 @@ export function bumpReport(
     '',
     "To review: upstream's flags, `--json` result and outcome rules (scan-command.ts, results.ts),",
     "its dashboard's progress lines, the plugin's `skills/`, `references/` and `schemas/` against",
-    "the scan's workflow and its scripts (assets/scan-prompt/; AGENTS.md says why), the workflow",
+    "the scan's workflow and its scripts (assets/scan-prompt/; docs/upstream-bump.md says why), the workflow",
     'files it replaces (REPLACED_WORKFLOW_SHA256: scans stop until assets/scan-prompt/ is reviewed',
     "against upstream's new ones, its policy passages updated word for word, and the hashes",
     'updated), and any vendored file marked missing.',

@@ -22,7 +22,7 @@ integrations choose their runtime and how to publish results.
 | Export                                        | What it is                                                                                       |
 | --------------------------------------------- | ------------------------------------------------------------------------------------------------ |
 | `scanCheckout(config, io)`                    | One scan of `config.project` in `config.stage`: image, preflight, knowledge base, scan, reports  |
-| `ScanConfig`, `ScanIO`, `ScanResult`          | What to scan, on which runtime, with which keys; the caller's hooks (log, progress, store, processes, stop); what came back (outcome, `scanId`, `scanDir`, upstream's `exitCode`) |
+| `ScanConfig`, `ScanIO`, `ScanResult`          | What to scan, on which runtime, with which keys; the caller's hooks (log, progress, store, processes, stop); what came back (outcome, `scanId`, `scanDir`, upstream's `exitCode`, and the `target`: a commit, or a working tree's `ScannedTarget` snapshot when `acceptsWorkingTree`; without it, a full scan of a checkout with uncommitted changes is refused before anything starts) |
 | `ScanRuntime`, `createRuntime`, `ScanPaths`   | The runtime seam: the paths the scanner sees and every command it runs                          |
 | `checkHost`, `fixHost`, `HostCheck`           | Doctor and the scan's preflight: whether this machine can scan on a runtime, and the fix         |
 | `resolveUpstream`, `upstreamCommand`, `UPSTREAM_PIN` | The pinned upstream and Codex in `node_modules`                                           |
@@ -61,7 +61,8 @@ integrations choose their runtime and how to publish results.
    caller's addendum is the scan prompt. Every helper prints its instructions, with the addendum's
    sections marked `<!-- helper-context -->`, as its first command;
 5. **scan**: upstream's scan on the runtime, headless (`--headless --json`) or with upstream's
-   own dashboard (`interactive`); upstream's outcome rules; `run.json`;
+   own dashboard (`interactive`); upstream's outcome rules, with a working tree's scan completing
+   only when the caller accepts one (`acceptsWorkingTree`); `run.json`;
 6. **report**: strict SARIF, and the key-leak check when the caller publishes.
 
 Everything stays in the stage and the scan dir; the caller decides what to keep. The docker

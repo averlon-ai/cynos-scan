@@ -1,8 +1,17 @@
 import { describe, it, expect } from 'bun:test';
 import type { ChildProcess } from 'node:child_process';
 import { EventEmitter } from 'node:events';
-import { resolve } from 'node:path';
-import { BASE_URL, C_HELPER_CONTEXT, C_OUT, C_PROJECT, REASONING_EFFORTS } from '../constants';
+import { existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join, resolve } from 'node:path';
+import {
+  BASE_URL,
+  C_HELPER_CONTEXT,
+  C_OUT,
+  C_PROJECT,
+  REASONING_EFFORTS,
+  type SessionSwitches,
+} from '../constants';
 import { checkKey } from '../key-check';
 import { readScanPrompt, runPrompt } from '../prompt-template';
 import {
@@ -15,11 +24,15 @@ import {
   type DockerAgentPlan,
   type HostPaths,
 } from '../runtime/docker';
-import { providerOverrides, type ScanOptions } from '../scan-command';
+import { providerOverrides, scanArguments, type ScanOptions } from '../scan-command';
+import { agentExecArguments } from '../knowledge-base/architecture-agent';
 import { CynosChat } from '../knowledge-base/cynos';
 import {
   containerNames,
+  hasUncommittedChanges,
+  knowledgeBaseCache,
   knowledgePhase,
+  requireCommittedCheckout,
   redact,
   requireEffort,
   requireKeys,
@@ -31,6 +44,8 @@ import type { RuntimeCommand } from '../runtime';
 import { scanReachesScanning } from '../sandbox';
 import { DockerRuntime as Docker } from '../runtime/docker';
 import type { KnowledgeBaseStore } from '../knowledge-base/store';
+import { runCommand } from '../processes';
+import { resolveUpstream } from '../upstream';
 import { gitCheckout, gitCommit, gitHead } from './knowledge-base-fakes';
 
 const ASSETS = resolve(import.meta.dir, '../../assets');
@@ -164,6 +179,41 @@ describe("a benchmark's gateway", () => {
     await new CynosChat('k', fetcher, async () => {}, GATEWAY).chatJson('m', 's', 'u');
     await checkKey('k', 'm', fetcher, GATEWAY);
     expect(urls).toEqual([`${GATEWAY}/chat/completions`, `${GATEWAY}/responses`]);
+  });
+
+  it('forwards thinking and leaves out web search in the scan and the review agent by default, and turns each back on its own', () => {
+    const agent: DockerAgentPlan = { ...PLAN, work: '/w', cynosKey: 'k' };
+    const paths = {
+      project: '/p',
+      knowledgeBase: '/kb',
+      scanDir: '/out',
+      prompt: '/prompt.md',
+      plugin: '/plugin',
+      modelCatalog: '/catalog.json',
+      rubric: '/rubric.md',
+    };
+    const header = '"x-cy-eh-forward-reasoning"="on"';
+    const setting = 'web_search="disabled"';
+    const scan = (session?: SessionSwitches) =>
+      scanArguments({ ...OPTIONS, ...(session ? { session } : {}) }, paths).join(' ');
+    const review = (session?: SessionSwitches) =>
+      agentCommand({ ...agent, ...(session ? { session } : {}) }).join(' ');
+    for (const command of [scan, review]) {
+      // By default a session's thinking is forwarded and its web search tool is left out.
+      expect(command()).toContain(header);
+      expect(command()).toContain(setting);
+      expect(command({ forwardReasoning: false })).not.toContain('forward-reasoning');
+      expect(command({ forwardReasoning: false })).toContain(setting);
+      expect(command({ webSearch: true })).not.toContain(setting);
+      expect(command({ webSearch: true })).toContain(header);
+    }
+    // The native runtime's agent, and a resumed session, take them the same way.
+    const resumed = (session?: SessionSwitches) =>
+      agentExecArguments({ project: '/p', review: '/r' }, undefined, true, session).join(' ');
+    expect(resumed()).toContain(header);
+    expect(resumed()).toContain(setting);
+    expect(resumed({ forwardReasoning: false, webSearch: true })).not.toContain(header);
+    expect(resumed({ forwardReasoning: false, webSearch: true })).not.toContain(setting);
   });
 
   it('switches the judge and task routing off as the benchmark asks', () => {
@@ -325,6 +375,170 @@ describe('scanCheckout', () => {
     };
     expect(await preferredFor(m1)).toEqual([m1]);
     expect(await preferredFor('f'.repeat(40))).toEqual([]);
+  });
+
+  // Snapshots are keyed by commit; a checkout with none (scannedSha '') is scanned as files.
+  it('neither restores nor saves the knowledge-base cache for a checkout with no commit', async () => {
+    const calls: string[] = [];
+    const logged: string[] = [];
+    const store: KnowledgeBaseStore = {
+      restore: async () => {
+        calls.push('restore');
+        return undefined;
+      },
+      save: async () => {
+        calls.push('save');
+      },
+    };
+    const noCommit = { ...config, scannedSha: '', cynosKey: 'k' };
+    const runtime = new Docker({ assets: ASSETS });
+    // The build then fails on the stage it cannot write; only the store's use is checked.
+    await knowledgePhase(
+      noCommit,
+      runtime.layout(noCommit.stage, noCommit.project, 'scan'),
+      runtime,
+      requireKeys(noCommit),
+      { ...io, log: m => logged.push(m), knowledgeBaseStore: store }
+    ).catch(() => {});
+    expect(calls).toEqual([]);
+    expect(logged).toContain(
+      'The knowledge-base cache is not used: the checkout has no commit to key a snapshot by.'
+    );
+  });
+
+  // A snapshot is a commit's knowledge base, and a dirty checkout's build reads the working tree.
+  it('reads but does not save the knowledge-base cache for a checkout with uncommitted changes', () => {
+    const store: KnowledgeBaseStore = { restore: async () => undefined, save: async () => {} };
+    const project = gitCheckout({ 'a.py': 'a = 1\n' });
+    const checkout = { ...config, project, scannedSha: gitHead(project) };
+    const logged: string[] = [];
+    const cache = () =>
+      knowledgeBaseCache(checkout, { ...io, log: m => logged.push(m), knowledgeBaseStore: store });
+    expect(cache()).toMatchObject({ store, saves: true });
+    writeFileSync(join(project, 'b.py'), 'b = 1\n');
+    expect(cache()).toMatchObject({ store, saves: false });
+    expect(logged).toEqual([
+      "The knowledge-base cache is read but not saved: the checkout has uncommitted changes, and a snapshot is a commit's.",
+    ]);
+  });
+
+  // Our check stands in for upstream's before upstream runs: requireCommittedCheckout refuses
+  // what it calls dirty, so it must call dirty exactly what upstream's workbench does.
+  it("tells uncommitted changes as upstream's workbench does", () => {
+    const scripts = join(resolveUpstream().root, '_bundled_plugin', 'scripts');
+    const upstreamCallsDirty = (project: string): boolean =>
+      runCommand('python3', [
+        '-I',
+        '-c',
+        [
+          'import sys; from pathlib import Path',
+          'sys.path.insert(0, sys.argv[1])',
+          'from workbench_target import worktree_content_digest, clean_worktree_content_digest',
+          'print(worktree_content_digest(Path(sys.argv[2])) != clean_worktree_content_digest())',
+        ].join('\n'),
+        scripts,
+        project,
+      ]).stdout.trim() === 'True';
+    // Each case changes the checkout and returns the directory scanned: the repository's root
+    // unless it names a subdirectory, as `cynos scan ./src` does.
+    const cases: [string, (project: string) => string | void, boolean][] = [
+      ['clean', () => {}, false],
+      [
+        'an ignored file',
+        project => {
+          mkdirSync(join(project, 'build'));
+          writeFileSync(join(project, 'build', 'out.js'), '1\n');
+        },
+        false,
+      ],
+      ['a tracked edit', project => writeFileSync(join(project, 'a.py'), 'a = 2\n'), true],
+      [
+        'a staged edit',
+        project => {
+          writeFileSync(join(project, 'a.py'), 'a = 3\n');
+          runCommand('git', ['-C', project, 'add', 'a.py']);
+        },
+        true,
+      ],
+      ['a deleted file', project => rmSync(join(project, 'a.py')), true],
+      [
+        'an untracked file in a new directory',
+        project => {
+          mkdirSync(join(project, 'new'));
+          writeFileSync(join(project, 'new', 'c.py'), 'c = 1\n');
+        },
+        true,
+      ],
+      [
+        'an untracked file named with spaces',
+        project => writeFileSync(join(project, '  '), '1\n'),
+        true,
+      ],
+      // git status lists both of these; the working tree upstream reads is the commit's.
+      [
+        'a staged edit restored in the working file',
+        project => {
+          writeFileSync(join(project, 'a.py'), 'a = 3\n');
+          runCommand('git', ['-C', project, 'add', 'a.py']);
+          writeFileSync(join(project, 'a.py'), 'a = 1\n');
+        },
+        false,
+      ],
+      [
+        'an edit outside the scanned directory',
+        project => {
+          writeFileSync(join(project, 'a.py'), 'a = 2\n');
+          return join(project, 'src');
+        },
+        false,
+      ],
+      [
+        'an untracked file inside the scanned directory',
+        project => {
+          writeFileSync(join(project, 'src', 'new.py'), 'n = 1\n');
+          return join(project, 'src');
+        },
+        true,
+      ],
+    ];
+    for (const [name, change, dirty] of cases) {
+      const project = gitCheckout({
+        'a.py': 'a = 1\n',
+        'src/b.py': 'b = 1\n',
+        '.gitignore': 'build/\n',
+      });
+      const scanned = change(project) ?? project;
+      expect([name, hasUncommittedChanges(scanned)]).toEqual([name, dirty]);
+      expect([name, upstreamCallsDirty(scanned)]).toEqual([name, dirty]);
+    }
+  });
+
+  it("runs no hook the repository's own config names, and fails when git cannot answer", () => {
+    // core.fsmonitor names a program git runs on status-like queries; this check runs on the host.
+    const project = gitCheckout({ 'a.py': 'a = 1\n' });
+    const marker = join(project, '..', `fsmonitor-ran-${Date.now()}`);
+    const hook = join(project, '..', `fsmonitor-hook-${Date.now()}.sh`);
+    writeFileSync(hook, `#!/bin/sh\ntouch '${marker}'\n`, { mode: 0o755 });
+    runCommand('git', ['-C', project, 'config', 'core.fsmonitor', hook]);
+    expect(hasUncommittedChanges(project)).toBe(false);
+    expect(existsSync(marker)).toBe(false);
+    // Not a repository: git exits 128, which is no answer, not a clean checkout.
+    expect(() => hasUncommittedChanges(mkdtempSync(join(tmpdir(), 'not-git-')))).toThrow(
+      'git could not tell whether'
+    );
+  });
+
+  it('refuses a dirty full scan up front, unless the caller accepts a working tree', () => {
+    const project = gitCheckout({ 'a.py': 'a = 1\n' });
+    const checkout = { kind: 'full' as const, project, scannedSha: gitHead(project) };
+    expect(() => requireCommittedCheckout(checkout)).not.toThrow();
+    writeFileSync(join(project, 'b.py'), 'b = 1\n');
+    expect(() => requireCommittedCheckout(checkout)).toThrow(
+      'The checkout has uncommitted changes, so upstream would scan its working tree'
+    );
+    // The CLI takes the working tree's scan; a diff scans the committed change, dirty or not.
+    expect(() => requireCommittedCheckout({ ...checkout, acceptsWorkingTree: true })).not.toThrow();
+    expect(() => requireCommittedCheckout({ ...checkout, kind: 'diff' })).not.toThrow();
   });
 
   it('refuses a number of hypothesis packets that is not whole before anything starts', async () => {

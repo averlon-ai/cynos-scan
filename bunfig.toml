@@ -1,2 +1,6 @@
 [install]
 workspace = true
+
+[test]
+# Every test run's own upstream state dir and Codex home (scripts/test-preload.ts).
+preload = ["./scripts/test-preload.ts"]

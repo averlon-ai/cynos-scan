@@ -348,7 +348,8 @@ export class NativeRuntime implements ScanRuntime {
             ...(plan.modelCatalog ? { modelCatalog: plan.modelCatalog } : {}),
           },
           plan.baseUrl,
-          resume
+          resume,
+          plan.session
         ),
       ],
       env: {

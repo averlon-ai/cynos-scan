@@ -30,13 +30,12 @@ import { chmodSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:
 import { join } from 'node:path';
 import { KNOWLEDGE_BASE_INDEX, KNOWLEDGE_BASE_OUTPUT } from '../constants';
 import { runCommand, type Runner } from '../processes';
-import type { AgentPlan } from './architecture-agent';
+import { LISTED_ROLES, type AgentPlan } from './architecture-agent';
 import {
   citedPaths,
   maintainedThreatModel,
   renderReview,
   reviewArchitecture,
-  roleOf,
   type ArchitectureReview,
   type ReviewStats,
 } from './architecture';
@@ -48,6 +47,8 @@ import { diffBriefing, diffTaskName, isProduct } from './diff-briefing';
 import type { BuildPlan, KnowledgeBaseModels } from './index';
 import { classify, inventory, type FileRow } from './inventory';
 import { askMany, choice, noul, type Answers } from './jev';
+import { countsAsSink, decidesAccess } from './labels';
+import { ARCHITECTURE_DOCS_ROLE, rolesOf, runsOnServer, type ArchitectureRole } from './roles';
 import {
   DESIGN_MODEL,
   ENTRY_P,
@@ -527,11 +528,24 @@ export function pathFunctions(paths: FunctionPaths[]): string[] {
 // --------------------------------------------------------------------------- //
 
 /**
+ * The roles of a file that make a change to it the review's business: the roles the review's
+ * rounds read, of code that runs on the product's side, and architecture documentation. A role
+ * the review only shows in its map (observability, build and release, a library's interface) or
+ * a browser file's does not: most files hold one, and a gate that opens for most changes gates
+ * nothing.
+ */
+function gateRoles(answers: Answers | undefined): ArchitectureRole[] {
+  return rolesOf(answers).filter(role =>
+    role === ARCHITECTURE_DOCS_ROLE ? true : LISTED_ROLES.includes(role) && runsOnServer(answers)
+  );
+}
+
+/**
  * Why the stored threat model needs updating for this change, or nothing when it does not. The
  * review describes the architecture: its entry points, boundaries, controls, configuration and
  * deployment. A change touches that when it touches a file the review cites, a file with an
- * architecture role, an entry point, an access control or a sensitive operation. A change to a
- * helper the review never mentions leaves it as it is.
+ * architecture role the review reads (gateRoles), an entry point, an access control or a sensitive
+ * operation. A change to a helper the review never mentions leaves it as it is.
  */
 export function reviewGate(
   review: ArchitectureReview,
@@ -568,17 +582,18 @@ export function reviewGate(
       reasons.push(`${c.path} (${c.status}) is cited by the threat model`);
     // What the file is now, else what it was at the base: a change can remove the very thing.
     const now = c.status === 'deleted' ? undefined : labels.roles.get(c.path);
-    const role = roleOf(now) ?? roleOf(labels.base?.roles.get(c.path));
-    if (role)
+    const rolesNow = gateRoles(now);
+    const roles = rolesNow.length ? rolesNow : gateRoles(labels.base?.roles.get(c.path));
+    if (roles.length)
       reasons.push(
-        `${c.path} (${c.status}) ${roleOf(now) ? 'has' : 'had'} the architecture role ${role.role}`
+        `${c.path} (${c.status}) ${rolesNow.length ? 'has' : 'had'} the architecture ${roles.length > 1 ? 'roles' : 'role'} ${roles.join(', ')}`
       );
     // A file can define an entry point no graph function holds: a route table, an inline handler.
     const entry = (a: Answers | undefined): boolean => noul(a, 'entry_point') >= ENTRY_P;
     const entryNow = c.status !== 'deleted' && entry(labels.fileLabels.get(c.path));
     if (entryNow || entry(labels.base?.fileLabels.get(c.path)))
       reasons.push(`${c.path} (${c.status}) ${entryNow ? 'defines' : 'defined'} an entry point`);
-    const access = (a: Answers | undefined): boolean => noul(a, 'access_control') >= 0.5;
+    const access = decidesAccess;
     const accessNow = c.status !== 'deleted' && access(labels.fileLabels.get(c.path));
     if (accessNow || access(labels.base?.fileLabels.get(c.path)))
       reasons.push(
@@ -589,15 +604,14 @@ export function reviewGate(
     const a = labels.functionLabels.get(f.qn);
     if (noul(a, 'entry_point') >= 0.3) reasons.push(`${f.qn} is an entry point`);
     const sink = choice(a, 'sink');
-    if (sink !== 'none' && sink !== 'rendering')
-      reasons.push(`${f.qn} performs a sensitive operation (${sink})`);
+    if (countsAsSink(sink)) reasons.push(`${f.qn} performs a sensitive operation (${sink})`);
   }
   // Code the change removed, which no function at HEAD holds any more.
   for (const { change: c, answers } of labels.removed ?? []) {
     if (noul(answers, 'entry_point') >= 0.3)
       reasons.push(`${c.path} (${c.status}) lost code that was an entry point`);
     const sink = choice(answers, 'sink');
-    if (sink !== 'none' && sink !== 'rendering' && sink)
+    if (countsAsSink(sink))
       reasons.push(
         `${c.path} (${c.status}) lost code that performed a sensitive operation (${sink})`
       );
@@ -629,10 +643,7 @@ export function changeDigest(
   const label = (qn: string): string => {
     const a = functionLabels.get(qn);
     const sink = choice(a, 'sink');
-    return [
-      noul(a, 'entry_point') >= 0.3 ? 'entry' : '',
-      sink !== 'none' && sink !== 'rendering' && sink ? `sink:${sink}` : '',
-    ]
+    return [noul(a, 'entry_point') >= 0.3 ? 'entry' : '', countsAsSink(sink) ? `sink:${sink}` : '']
       .filter(Boolean)
       .join(',');
   };
@@ -1312,6 +1323,7 @@ function reviewAgent(plan: DiffBuildPlan): AgentPlan | undefined {
     cynosKey: plan.cynosKey,
     ...(plan.modelCatalog ? { modelCatalog: plan.modelCatalog } : {}),
     ...(plan.baseUrl ? { baseUrl: plan.baseUrl } : {}),
+    ...(plan.session ? { session: plan.session } : {}),
     ...(plan.signal ? { signal: plan.signal } : {}),
   };
 }

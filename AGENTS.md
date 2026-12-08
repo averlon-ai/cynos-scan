@@ -26,76 +26,54 @@ plugin.
 ## Commands
 
 Run from the repository root. The engine and the CLI run on **Node** 22.13+, 24 or 26, not on
-Bun; Bun is the package manager and test runner. Check `node --version` first: an older Node on
-PATH fails the CLI's version guard and upstream's engines range.
+Bun; Bun is the package manager and test runner. Use `.nvmrc`'s Node (`nvm use`), as CI does: an
+older Node on PATH fails the CLI's version guard and upstream's engines range.
 
 ```sh
+nvm use
 bun install --frozen-lockfile
-bun run test                                   # bun:test, every package
-bun run typecheck                              # TypeScript 7; bun test does not typecheck
-bun run lint && bun run format:check
-bun run build
+bun run check                                  # test, typecheck, lint, format:check, build: what CI runs
 bash scripts/e2e.sh native                     # upstream's mock scan of a fixture, no key
 bash scripts/install-smoke.sh <cynos .tgz> native   # the same, installed as npm installs it
 bash scripts/e2e-real.sh docker                # a real scan of DSVW with CYNOS_API_KEY: costs money, ask first
+bash scripts/e2e-smoke.sh full|diff            # a real scan of a tiny fixture, checked against the workflow: about $1.50, ask first
 ```
 
-Run the narrowest test first, then all of the above before committing. Report a check you could
-not run as not run.
+Run the narrowest test first, then `bun run check` (and e2e when the change needs it, below)
+before committing. Report a check you could not run as not run.
 
-The unit tests feed classify(), reports and the runtimes upstream's output as fixtures, so they
-cannot tell when upstream changed. **Any change to how upstream is invoked or read needs
-`scripts/e2e.sh native`**: it caught coverage completeness gone from upstream's result when the
-pin moved from 0.2.0 to 0.7.0, while every unit test passed.
+**Any change to how upstream is invoked or read needs `scripts/e2e.sh native`**: the unit tests
+feed upstream's output as fixtures, so they cannot tell when upstream changed. Moving the upstream
+pin also needs the hand review in [docs/upstream-bump.md](docs/upstream-bump.md): our workflow
+files depend on upstream's plugin files, and nothing fails when those change.
 
-**Important: the scan's workflow depends on upstream's plugin files.** `assets/scan-prompt/` holds
-our copies of upstream's workflow files (`REPLACED_WORKFLOW_SHA256` pins the ones they are
-written against: a pin with other ones stops every scan until ours are reviewed against them), and they
-name the rest of the plugin directly: the workflows' phases, the `$threat-model`, `$finding-discovery`,
-`$validation` and `$attack-path-analysis` skills, `core-scan.md`'s policy sections,
-`scan-runtime.md`'s progress phases, `final-report.md`, and the tools and schemas the
-scripts call. Upstream rewrites these between releases, and nothing fails when it does: a renamed
-heading prints nothing, a new required field rejects every draft, a reordered phase contradicts the
-plan, and the e2e's mock scan never runs the model to notice. So whenever the pin moves, diff the
-old and new versions of each of these, and update what depends on them in the same change:
+**A change to what the scan's agents are told, read or call needs `scripts/e2e-smoke.sh`**, by hand
+and after asking: [docs/smoke-scan.md](docs/smoke-scan.md) lists those changes, the kind and the cost.
 
-- **The plugin**: `_bundled_plugin/` (`skills/`, `references/`, `schemas/`), against the prompt
-  files and their scripts.
-- **The task message**: upstream's opening message to the lead (`scanPrompt` in `dist/api.js`).
-  The workflows quote its lines ("The message that started this scan"), and a release can change
-  the scan there rather than in the plugin (0.9.1 added the severity rubric that way).
-- **The scan's inputs**: `codex-security scan --help` and the `CODEX_SECURITY_*` switches upstream
-  reads. The workflows rely on what cynos passes (`--rubric` only when the caller gives one, and
-  every helper prints the scan's rubric, the caller's or upstream's default, from `{{RUBRIC}}`);
-  check a new flag or switch against `scan-command.ts`, `nativeEnvironment`'s allow-list and the
-  docker runtime's `-e` list.
-- **The knowledge base**: `REVIEWER_TASK` (`architecture.ts`) follows `references/threat-model.md`
-  and no test checks it; `packetRules` (`knowledge-base/diff.ts`) reads `core-scan.md`'s grouping
-  steps and finding-discovery's diff rule, and throws when they move; `dist/knowledge-base.js` is
-  how upstream reads our knowledge base.
+## Docs
 
-Read upstream's own file rather than copying it: print it from the staged plugin
-(`$CODEX_SECURITY_PLUGIN_ROOT/...`), as each helper's first exec prints the severity rubric. Copy
-into `assets/scan-prompt/` only a passage that must sit inside one of our documents, and add it to
-`POLICY` in `scan-plugin.test.ts`. `prompt-template.test.ts` and `scan-plugin.test.ts` pin what a
-test can (the printed headings, the draft's schema, every plugin file the workflow names, upstream's
-policy kept word for word, listing every passage that changed, and the `security-scan` skill's diff
-against upstream's in `fixtures/*.diff`); the rest is that review. `UPDATE_GOLDEN=1 bun test`
-rewrites the golden files (the docker renders and that diff) to what the code now produces; review
-their diff as the change.
+- [docs/architecture.md](docs/architecture.md): how the knowledge base is built, stage by stage.
+- [docs/upstream-bump.md](docs/upstream-bump.md): what a bump of the upstream pin reviews.
+- [docs/decisions.md](docs/decisions.md): decisions from now on, each with its reason.
+- [README.md](README.md): the user guide. [CONTRIBUTING.md](CONTRIBUTING.md): workflows and
+  releases. [packages/cli/README.md](packages/cli/README.md): commands, variables, exit
+  codes. [packages/engine/README.md](packages/engine/README.md): the engine's interface and files.
+
+`scripts/__tests__/docs.test.ts` checks that every file these docs name exists, and keeps this file
+short: put detail in `docs/` and link it.
 
 ## Read before changing
 
-| When the task touches                                      | Read first                                                                                                                                  |
-| ---------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------- |
-| A scan's outcome, exit codes, report status (`results.ts`) | upstream's `github-action/src/results.ts` at the pinned tag (`npm-v<UPSTREAM_PIN.version>`); ours follows its rules                         |
-| The upstream version, or anything it pins                  | `packages/engine/src/upstream-bump.ts`; move the pin only with it, and review upstream's changes as "Commands" says (above)                   |
+| When the task touches                                      | Read first                                                                                                                                                                                                                                                                                                                                                                                                                                                  |
+| ---------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| A scan's outcome, exit codes, report status (`results.ts`) | upstream's `github-action/src/results.ts` at the pinned tag (`npm-v<UPSTREAM_PIN.version>`); ours follows its rules                                                                                                                                                                                                                                                                                                                                         |
+| The upstream version, or anything it pins                  | [docs/upstream-bump.md](docs/upstream-bump.md); move the pin only with `packages/engine/src/upstream-bump.ts`                                                                                                                                                                                                                                                                                                                                               |
 | The scan's workflow (`assets/scan-prompt/`)                | `prompt-template.ts`'s and `scan-plugin.ts`'s doc comments: which file each reader gets, and how the workflow reaches upstream. A whole `exec` the lead runs is a script in `scripts/`, typechecked against `code-mode.d.ts` and run in `prompt-scripts.test.ts`, never JavaScript written into the Markdown. Update `fixtures/workflow.{full,diff}.docker.golden.md` to the docker renders (`UPDATE_GOLDEN=1 bun test`) and review that diff as the change |
-| Progress on upstream's dashboard                           | upstream's `dist/scan-dashboard.js` and `worker-progress.js`                                                                                |
-| The knowledge base's calls (`knowledge-base/cynos.ts`)     | cynos's `POST /v1/decisions` contract and the synthetic fixtures in `__tests__/fixtures/cynos-decisions.json`                  |
-| Flags passed to upstream (`scan-command.ts`)               | `codex-security scan --help` of the pinned version                                                                                          |
-| The docker runtime's hardening                             | `runtime/docker.ts`'s doc comment, and the vendored profiles' source at the pinned tag                                                      |
-| Workflows                                                  | `CONTRIBUTING.md` "Releases" and `.github/workflows/*.yml`                                                |
+| Progress on upstream's dashboard                           | upstream's `dist/scan-dashboard.js` and `worker-progress.js`                                                                                                                                                                                                                                                                                                                                                                                                |
+| The knowledge base's calls (`knowledge-base/cynos.ts`)     | cynos's `POST /v1/decisions` contract and the synthetic fixtures in `__tests__/fixtures/cynos-decisions.json`                                                                                                                                                                                                                                                                                                                                               |
+| Flags passed to upstream (`scan-command.ts`)               | `codex-security scan --help` of the pinned version                                                                                                                                                                                                                                                                                                                                                                                                          |
+| The docker runtime's hardening                             | `runtime/docker.ts`'s doc comment, and the vendored profiles' source at the pinned tag                                                                                                                                                                                                                                                                                                                                                                      |
+| Workflows                                                  | `.github/workflows/*.yml` header comments; `CONTRIBUTING.md` "Workflows" and "Releases"                                                                                                                                                                                                                                                                                                                                                                     |
 
 ## Contracts
 
@@ -118,7 +96,8 @@ their diff as the change.
 `jsonl` fields, results on stdout and diagnostics on stderr, the `CYNOS_*` (CLI-wide) and
 `CYNOS_SCAN_*` (scan) variables, and the engine's exports in `packages/engine/src/index.ts`. Do not
 add or change them unless the task asks for it; when it does, update the help, the help topics, both
-READMEs and the tests in the same change.
+READMEs and the tests in the same change. `environment.test.ts` checks the variables against
+`ENVIRONMENT` and the CLI README; `exports.test.ts` lists the engine's exports.
 
 ## Security
 
@@ -159,8 +138,10 @@ Match the surrounding code's naming and comment density. Run `bun run format` af
 - `bun:test`, beside the code in `__tests__/`, in the style of the neighbouring tests.
 - Check whether a case is already covered before adding one.
 - A bug fix comes with a test that fails without it.
-- Name the pinned versions through `UPSTREAM_PIN`, not literals, so a bump touches only the pin.
-- Tests never touch the developer's own state: give upstream its own `CODEX_SECURITY_STATE_DIR`.
+- Name the pinned versions through `UPSTREAM_PIN`, not literals, so a bump touches only the pin
+  (`upstream-pin.test.ts` checks).
+- Tests never touch the developer's own state: `scripts/test-preload.ts` points
+  `CODEX_SECURITY_STATE_DIR` and `CODEX_HOME` into a directory of each run's own.
 
 ## Dependencies
 
@@ -204,4 +185,5 @@ Match the surrounding code's naming and comment density. Run `bun run format` af
   read the catalog.
 - `assets/image.json` selects a prebuilt image when present. Without it, the Docker runtime
   builds the pinned image locally.
-- Upstream releases every few days; its result format has changed between minor versions.
+- Upstream releases every few days; its result format has changed between minor versions
+  ([docs/upstream-bump.md](docs/upstream-bump.md)).
