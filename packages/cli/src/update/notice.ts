@@ -11,9 +11,9 @@
  *               skipped, announce it: the update prompt before the command (update/prompt.ts),
  *               or, where nobody can answer one, this notice after the command's output
  *
- * Each package has its own cache file: the GitHub Packages and npmjs builds (@averlon-security,
- * @averlon-ai) are often installed side by side, and with one file each would overwrite the
- * other's latest version, so neither announced its own.
+ * Each package has its own cache file: two builds of cynos under different package names can be
+ * installed side by side, and with one file each would overwrite the other's latest version, so
+ * neither announced its own.
  *
  * It is off when nobody would see it or it could break a script: CI, output that is not a
  * terminal, NO_UPDATE_NOTIFIER or CYNOS_NO_UPDATE_NOTICE.

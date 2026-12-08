@@ -57,15 +57,15 @@ describe('detectInstall', () => {
     // pnpm 10's global layout: the store beside node_modules, its bin running the store's script.
     const global = `${HOME}/Library/pnpm/global/5`;
     const install = detectInstall({
-      script: `${global}/.pnpm/@averlon-security+cynos@0.1.0_graphql@17.1.0/${SCRIPT}`,
+      script: `${global}/.pnpm/@averlon-ai+cynos@0.1.0_graphql@17.1.0/${SCRIPT}`,
       home: HOME,
     });
     expect(install.method).toBe('pnpm');
     expect(install.entry).toBe(`${global}/${SCRIPT}`);
     // Older pnpm: the store inside node_modules.
-    expect(
-      pnpmLinkedEntry(`/root/node_modules/.pnpm/@averlon-security+cynos@0.1.0/${SCRIPT}`)
-    ).toBe(`/root/${SCRIPT}`);
+    expect(pnpmLinkedEntry(`/root/node_modules/.pnpm/@averlon-ai+cynos@0.1.0/${SCRIPT}`)).toBe(
+      `/root/${SCRIPT}`
+    );
     expect(pnpmLinkedEntry(`/work/${SCRIPT}`)).toBe(`/work/${SCRIPT}`);
   });
 
