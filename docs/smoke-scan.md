@@ -16,7 +16,8 @@ default settings, then `scripts/check-smoke-scan.mjs` reads the agents' traces. 
 - the fixture's vulnerability was found, and the tokens stayed under a ceiling.
 
 It catches the misfits that show in a scan's traces, not a workflow that runs cleanly and says the
-wrong thing; that is still the review in [upstream-bump.md](upstream-bump.md).
+wrong thing, nor a lead that passes every check while it works around our workflow: read the traces
+with `scripts/trace-summary.mjs` ([upstream-bump.md](upstream-bump.md), "Read the traces").
 
 ## When to run it
 

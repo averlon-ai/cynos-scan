@@ -172,7 +172,7 @@ export function scanArguments(
 /**
  * A Codex model catalog for the run's models: each one's entry is the fallback metadata Codex
  * gives a model it does not know (model_info_from_slug in codex-rs/models-manager/src/model_info.rs
- * at rust-v0.167.0), with MODEL_CONTEXT_WINDOW as its window. The catalog replaces Codex's bundled
+ * at rust-v0.172.0), with MODEL_CONTEXT_WINDOW as its window. The catalog replaces Codex's bundled
  * one, which has no entry for a cynos model anyway. A model listed twice gets one entry.
  */
 export function modelCatalog(

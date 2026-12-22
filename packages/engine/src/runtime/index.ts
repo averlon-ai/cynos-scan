@@ -73,6 +73,16 @@ export interface RuntimeCommand {
   stdio?: StdioOptions;
 }
 
+/** A runtime can stage output for the duration of the scan or preflight. */
+export interface ScanCommand extends RuntimeCommand {
+  withOutput?<T>(scan: () => Promise<T>): Promise<T>;
+}
+
+/** Resolve only once upstream's output is back in the workspace, including on cancellation. */
+export function withScanOutput<T>(command: ScanCommand, scan: () => Promise<T>): Promise<T> {
+  return command.withOutput ? command.withOutput(scan) : scan();
+}
+
 /** What the review agent's runtime needs: its name, its directory, the key and the catalog. */
 export interface ReviewAgentPlan {
   /** The name stop() knows the agent by. */

@@ -376,7 +376,7 @@ describe('redactSecretLiterals', () => {
 describe('architecture review agent', () => {
   const plan: DockerAgentPlan = {
     name: 'cs-test-knowledge-base-review',
-    image: 'cynos-scan-scanner:0.9.1',
+    image: 'cynos-scan-scanner:0.12.1',
     actionRoot: '/action',
     project: '/workspace/repository',
     work: '/stage/knowledge-base/review',

@@ -69,6 +69,14 @@ Everything stays in the stage and the scan dir; the caller decides what to keep.
 runtime keeps upstream's state dir in the stage; the native runtime uses upstream's own (or the
 caller's path), creating the scan dir where upstream would, so scans appear in upstream's history.
 
+On macOS the Docker runtime gives each preflight and scan a private Docker volume for
+`/scan/out`. Concurrent Codex sandboxes on a Mac bind mount can fail while Bubblewrap makes
+`.agents` read-only. The engine copies the volume's contents to the workspace's `out/` when
+the scanner exits, including on failure or cancellation. Logs and Codex state stay on the host
+throughout. If the copy fails, the error identifies the container holding the volume. Recover
+its files with `docker cp <id>:/scan/out/. <destination>`, then remove it with
+`docker rm -v <id>`.
+
 ## Benchmark CLI
 
 ```sh

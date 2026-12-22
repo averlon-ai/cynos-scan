@@ -58,6 +58,8 @@ describe('the debug bundle scrub', () => {
   test('leaves out credentials, databases, compressed logs and transcripts', () => {
     expect(leaveOut('state/home/auth.json')).toBe('credentials');
     expect(leaveOut('state/workbench.sqlite3')).toBe('database');
+    // SQLite's rollback journal, which upstream's scan locks leave in the preflight's state.
+    expect(leaveOut('preflight/state/scan-locks/ab12.sqlite3-journal')).toBe('database');
     expect(leaveOut('state/sessions/2026/rollout-1.jsonl.zst')).toContain('compressed');
     expect(leaveOut('state/sessions/2026/rollout-1.jsonl')).toContain('transcript');
     // The architecture agent's Codex events quote the source its commands printed.

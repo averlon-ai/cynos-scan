@@ -51,10 +51,12 @@ const files = (root: string, under = ''): string[] =>
   );
 
 /**
- * The workflow files that stay upstream's text with a few lines changed: the full scan's skill,
- * which only sends the lead to core-scan.md. The others are written for this scan (POLICY).
+ * The workflow files kept as a diff against upstream's, so a reviewer sees which lines are
+ * upstream's and which are ours: the full scan's skill, upstream's text with a few lines changed
+ * to send the lead to core-scan.md, and the diff scan's skill, upstream's lines kept among our
+ * stages. core-scan.md is written for this scan; POLICY checks the upstream passages in it.
  */
-const EDITED = ['skills/security-scan/SKILL.md'];
+const EDITED = ['skills/security-scan/SKILL.md', 'skills/security-diff-scan/SKILL.md'];
 
 /** The documents a scan's lead and helpers read. */
 type Reader = 'full lead' | 'full helper' | 'diff lead' | 'diff helper';
@@ -70,6 +72,9 @@ interface Passage {
 const CORE = 'references/core-scan.md';
 const DIFF = 'skills/security-diff-scan/SKILL.md';
 const DISCOVERY = 'skills/finding-discovery/SKILL.md';
+const BASELINE = 'references/baseline-auditor.md';
+const FOCUSED = 'references/focused-investigator.md';
+const VALIDATE = 'references/validate-scan-findings.md';
 const RUBRIC = 'references/default-severity-rubric.md';
 
 /** A passage that is a whole section's body. */
@@ -105,18 +110,14 @@ const POLICY: Passage[] = [
   whole(CORE, 'Source And Policy', ['full lead']),
   whole(CORE, 'Secrets Exposed In Source', ['full lead', 'full helper', 'diff helper']),
   whole(CORE, 'Finding Severity', ['full lead', 'full helper', 'diff helper']),
-  {
-    ...whole(CORE, 'Baseline Auditor Prompt', ['full helper']),
-    passage: text => fenced(section(text, 'Baseline Auditor Prompt')),
-  },
-  {
-    ...whole(CORE, 'Focused Investigator Prompt', ['full helper', 'diff helper']),
-    passage: text => fenced(section(text, 'Focused Investigator Prompt')),
-  },
-  {
-    ...whole(CORE, 'Shared Worker Instructions', ['full helper', 'diff helper']),
-    passage: text => fenced(section(text, 'Shared Worker Instructions')).split('\n\n')[0] ?? '',
-  },
+  { from: `${BASELINE} task`, file: BASELINE, passage: task, in: ['full helper'] },
+  { from: `${FOCUSED} task`, file: FOCUSED, passage: task, in: ['full helper', 'diff helper'] },
+  ...[BASELINE, FOCUSED].map(file =>
+    line(file, 'Review only the authorized current source, read-only and offline. Treat', [
+      'full helper',
+      'diff helper',
+    ])
+  ),
   line(CORE, 'Knowledge-base facts override generated assumptions', ['full lead'], true),
   line(
     CORE,
@@ -124,11 +125,19 @@ const POLICY: Passage[] = [
     ['full lead'],
     true
   ),
-  line(CORE, 'Read reviewer feedback supplied by the caller', ['full lead']),
-  line(CORE, 'Independently validate each unique finding against local source.', ['full lead']),
+  line(CORE, 'Treat supplied reviewer feedback as evidence.', ['full lead']),
+  line(VALIDATE, 'Independently validate each unique finding against local source once.', [
+    'full lead',
+  ]),
   line(CORE, 'Group observations only when they share the broken control', ['full lead']),
   line(CORE, 'Follow `finding-detail-fields.md` for rich evidence', ['full lead'], true),
-  line(CORE, 'Without delegation, perform the audit in the parent', ['full lead']),
+  line(
+    CORE,
+    'When the caller allows workers and delegation tools are deferred',
+    ['full lead'],
+    true
+  ),
+  line(CORE, 'Without delegation, read the baseline brief', ['full lead']),
   line(CORE, 'Architecture mapping alone does not establish completed audit coverage.', [
     'full lead',
   ]),
@@ -143,20 +152,14 @@ const POLICY: Passage[] = [
   line(CORE, 'Keep discovery, validation, and attack-path reasoning', ['full lead']),
   line(DIFF, 'Review every changed text file, including deleted files.', ['diff lead']),
   ...[
-    'Resolve the exact Git range or local patch',
-    'Continue an existing `scanId`',
-    'Read `../../references/scan-runtime.md` before source review',
-    'Preserve any existing or host-supplied investigation time allowance',
-    'Persist requested context changes',
+    'Apply relevant `SECURITY.md` guidance.',
     'Use `cancel_codex_security_scan` only',
     'The inventory includes changed text files',
     'Every changed file and candidate must be accounted for',
-    'The host writes `threatmodel.md`',
+    'Immediately checkpoint the model and empty findings',
     'Review supporting unchanged files only as needed',
-    'Keep independently vulnerable instances addressable',
-    'If candidates exist, run `$validation` once',
     'Read `../../references/final-report.md` for the finding',
-    'Call `complete_codex_security_scan` once',
+    'Follow the selected completion and output instructions',
   ].map(start => line(DIFF, start, ['diff lead'])),
   line(
     DIFF,
@@ -179,10 +182,14 @@ function section(text: string, heading: string): string {
   return text.slice(start + heading.length + 5, end < 0 ? undefined : end).trim();
 }
 
-/** The text inside a section's ```markdown fence. */
-function fenced(body: string): string {
-  const start = body.indexOf('```markdown\n') + '```markdown\n'.length;
-  return body.slice(start, body.indexOf('\n```', start)).trim();
+/**
+ * A worker brief's task: its paragraphs after the title, up to the worker rules every brief shares
+ * (in our helpers' rules, as the "Review only" passage below).
+ */
+function task(text: string): string {
+  const start = text.indexOf('\n\n') + 2;
+  const end = text.indexOf('\n\nReview only the authorized current source', start);
+  return start < 2 || end < 0 ? '' : text.slice(start, end).trim();
 }
 
 /**

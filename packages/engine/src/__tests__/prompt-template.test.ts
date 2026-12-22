@@ -177,7 +177,9 @@ describe("the drafts, by upstream's draft tool schema", () => {
     );
     for (const kind of KINDS) {
       const lead = leadFile(kind);
-      expect(lead).toContain("the scan's completeness is its last draft's, so a `complete: false`");
+      expect(lead).toContain(
+        "the scan's completeness is its last draft's, so a\n  `complete: false` draft after it fails the scan"
+      );
       expect(lead).toContain('by its `ruleId`, `identity` and locations');
       expect(lead).toContain('never submit an\n  empty or partial draft to start over');
       expect(lead).toContain('correct it before the `complete: true` draft, never after');
@@ -324,8 +326,10 @@ describe('the workflow files', () => {
 
   it("send the full scan's lead to core-scan.md first, as its whole workflow", () => {
     const skill = docker('full').workflow['skills/security-scan/SKILL.md'] ?? '';
-    expect(skill).toContain('Read `../../references/core-scan.md` before any other file');
-    expect(skill).toContain('2. Perform the audit as `../../references/core-scan.md` says');
+    expect(skill).toContain(
+      'Read [the core audit](../../references/core-scan.md) before any other file, at `$CODEX_SECURITY_PLUGIN_ROOT/references/core-scan.md`'
+    );
+    expect(skill).toContain('its first script reads the references the audit needs');
     const full = leadFile('full');
     // The threat model, the inventory and the packets are the knowledge base's: the lead builds none.
     expect(full).toContain("Its\n  `threatModel` object is this scan's threat model.");

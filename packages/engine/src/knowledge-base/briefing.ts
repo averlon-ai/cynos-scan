@@ -35,12 +35,13 @@ import { PRODUCT_KINDS, type FileRow } from './inventory';
 import { noul } from './jev';
 import { decidesAccess } from './labels';
 import {
+  CI_WORKFLOW_ROLE,
   CODE_EXECUTION_HOST_ROLE,
   CREDENTIAL_HANDLING_ROLE,
   IDENTITY_CHECK_ROLE,
   PERMISSION_POLICY_ROLE,
+  inArchitecture,
   rolesOf,
-  runsOnServer,
   SERVER_ROUTES_ROLE,
   STARTUP_ROLE,
   type ArchitectureRole,
@@ -212,12 +213,14 @@ interface Ranked {
 }
 
 /**
- * The roles that lift a file in a brief: where the product starts and takes requests, who a
- * caller is and what it may do, the credentials it keeps and the supplied code it runs.
+ * The roles that lift a file in a brief: where the product starts and takes requests or outside
+ * events, who a caller is and what it may do, the credentials it keeps and the supplied code it
+ * runs.
  */
 const CENTRAL_ROLES: readonly ArchitectureRole[] = [
   STARTUP_ROLE,
   SERVER_ROUTES_ROLE,
+  CI_WORKFLOW_ROLE,
   IDENTITY_CHECK_ROLE,
   PERMISSION_POLICY_ROLE,
   CREDENTIAL_HANDLING_ROLE,
@@ -226,8 +229,8 @@ const CENTRAL_ROLES: readonly ArchitectureRole[] = [
 
 /**
  * Security labels rank a file; a central architecture role of code that runs on the product's side
- * and a design seed lift it. A browser page that defines front-end routes is not where requests
- * are served, so its role lifts nothing.
+ * or of a CI workflow (roles.ts inArchitecture), and a design seed, lift it. A browser page that
+ * defines front-end routes is not where requests are served, so its role lifts nothing.
  */
 function ranker(input: BriefingInput): (path: string, seed: boolean) => Ranked {
   const sinks = sinkKinds(input);
@@ -235,7 +238,7 @@ function ranker(input: BriefingInput): (path: string, seed: boolean) => Ranked {
     const a = input.fileLabels.get(path);
     const roles = rolesOf(input.roles.get(path));
     const central =
-      runsOnServer(input.roles.get(path)) && roles.some(role => CENTRAL_ROLES.includes(role));
+      inArchitecture(input.roles.get(path)) && roles.some(role => CENTRAL_ROLES.includes(role));
     const entries = input.entryFiles.get(path) ?? 0;
     const access = decidesAccess(a);
     const caller = noul(a, 'untrusted_input') >= 0.5;

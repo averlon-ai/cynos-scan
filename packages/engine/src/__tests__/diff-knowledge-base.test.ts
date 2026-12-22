@@ -519,6 +519,13 @@ describe('the threat model gate', () => {
     expect(
       reviewGate(review, [change('app/log.py'), change('ui/router.tsx')], [], { ...labels, roles })
     ).toEqual([]);
+    // A CI workflow runs only at build time, yet a change to it is the review's business.
+    const ci = new Map<string, Answers>([
+      ['.github/workflows/build.yml', { ci_workflow: yes(0.9), runs_in: pick('build') }],
+    ]);
+    expect(
+      reviewGate(review, [change('.github/workflows/build.yml')], [], { ...labels, roles: ci })
+    ).toEqual(['.github/workflows/build.yml (modified) has the architecture role ci_workflow']);
     const functionLabels = new Map([
       ['app.views.new_route', { entry_point: yes(0.9), sink: pick('none') }],
     ]);

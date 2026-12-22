@@ -1,6 +1,6 @@
 /**
  * A scan's outcome, in upstream's GitHub Action vocabulary
- * (openai/codex-security github-action/src/results.ts at npm-v0.9.1, and main.ts).
+ * (openai/codex-security github-action/src/results.ts at npm-v0.12.1, and main.ts).
  *
  * completed: the CLI's manifest says completed, it reported no warnings, the exit code is 0
  * (policy passed) or 1 (findings at or above fail-on-severity: policy failed), the scanned

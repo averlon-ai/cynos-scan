@@ -7,15 +7,16 @@
  *   decisions  Jev's labels (jev.ts), through cynos's Decisions API, which takes OpenAI's
  *              Decisions request and answers with its Decision object whichever provider serves
  *              the model (OpenRouter for Jev). CynosDecisions maps Jev's questions onto that shape
- *              and the answers back, keeps the answer cache, and counts the spend against a cap
+ *              and the answers back, keeps the answer cache, counts the spend against a cap,
+ *              and holds the build's Jev requests in flight to MAX_DECISIONS_IN_FLIGHT
  *   chat       the architecture review's calls (over the evidence pack, per part, combining,
  *              repairing) and the packet design, with the two switches the review agent uses,
  *              for this traffic alone: no task routing (each call asks for one model) and no
  *              quality judge (it would re-read every 100K-token pack). cynos never routes or
  *              judges a decision, so decisions are sent without them
  *
- * Both retry rate limits and gateway errors with backoff; the key stays in this process and is
- * never logged or written.
+ * Both retry rate limits and gateway errors with jittered backoff; the key stays in this process
+ * and is never logged or written.
  */
 import { BASE_URL } from '../constants';
 import { pause } from '../processes';
@@ -83,9 +84,19 @@ async function post(
       last = error instanceof Error ? error.message : String(error);
     }
     stopIfAborted(what, signal);
-    if (attempt < retries.attempts - 1) await sleep(2 ** attempt * retries.backoffMs, signal);
+    if (attempt < retries.attempts - 1) await sleep(backoff(attempt, retries.backoffMs), signal);
   }
   throw new Error(`cynos ${what} failed: ${last}`);
+}
+
+/**
+ * The wait before retry `attempt + 1`: the doubled backoff, cut to a random point in its upper
+ * half. Under gateway load many requests fail at the same moment; identical waits would send
+ * them all back at the same moment too, so each waits its own time, and never less than half.
+ */
+export function backoff(attempt: number, backoffMs: number, random = Math.random): number {
+  const step = 2 ** attempt * backoffMs;
+  return step / 2 + random() * (step / 2);
 }
 
 /** Throws once the run's signal has fired: a stopped run makes no more calls. */
@@ -97,8 +108,55 @@ function stopIfAborted(what: string, signal: AbortSignal | undefined): void {
 // Decisions
 // --------------------------------------------------------------------------- //
 
-/** Six attempts back off 2+4+8+16+32 s: a minute, enough for a dropped connection to come back. */
+/**
+ * Six attempts back off up to 2+4+8+16+32 s, at least half that: about a minute, enough for a
+ * dropped connection to come back.
+ */
 const DECISION_RETRIES: Retries = { attempts: 6, timeoutMs: 300_000, backoffMs: 2000 };
+
+/**
+ * The most Jev requests one build has in flight at once. The build asks in several askMany calls
+ * at the same time (a diff build in six), each working through its items 16 at a time, so a
+ * limit per call let the build put about a hundred requests on the gateway at once. The one
+ * client a build shares holds them to this many, however many calls run together.
+ */
+export const MAX_DECISIONS_IN_FLIGHT = 50;
+
+/**
+ * At most `size` tasks run at once; the rest wait their turn in the order they arrived.
+ */
+class Slots {
+  private free: number;
+  private readonly waiting: (() => void)[] = [];
+
+  constructor(size: number) {
+    this.free = size;
+  }
+
+  async run<T>(task: () => Promise<T>): Promise<T> {
+    await this.acquire();
+    try {
+      return await task();
+    } finally {
+      this.release();
+    }
+  }
+
+  private acquire(): Promise<void> {
+    if (this.free > 0) {
+      this.free -= 1;
+      return Promise.resolve();
+    }
+    return new Promise(resolve => this.waiting.push(resolve));
+  }
+
+  /** A freed slot goes straight to the first waiting task, or back to the free count. */
+  private release(): void {
+    const next = this.waiting.shift();
+    if (next) next();
+    else this.free += 1;
+  }
+}
 
 /** OpenAI's Decisions request, as cynos's `POST /v1/decisions` takes it. */
 export interface DecisionRequest {
@@ -243,6 +301,8 @@ export class CynosDecisions {
   calls = 0;
   /** Answers reused from an earlier build of the same content (cache.ts); none when unset. */
   cache: AnswerCache | undefined;
+  /** The build's Jev requests in flight, MAX_DECISIONS_IN_FLIGHT at most. */
+  private readonly inFlight = new Slots(MAX_DECISIONS_IN_FLIGHT);
 
   constructor(
     private readonly key: string,
@@ -257,33 +317,45 @@ export class CynosDecisions {
 
   /**
    * One Jev decision; returns {question: answer}. A stored answer is given without a call, even
-   * past the cap; a call that would start after the cap is reached throws CostCapReached instead.
+   * past the cap, and without waiting for a request slot; a call that would start after the cap
+   * is reached throws CostCapReached instead.
    */
   async decide(state: unknown, questions: Questions): Promise<Answers> {
     const request = decisionRequest(state, questions);
     const cacheKey = hashKey('decide', request);
     const stored = this.cache?.get<Answers>(cacheKey);
     if (stored) return stored;
+    this.stopAtCap();
+    // The cap is checked again once a slot is free, since the calls ahead of this one may have
+    // reached it; their cost is counted before their slot is given up, so this check sees it.
+    const decision = await this.inFlight.run(async () => {
+      this.stopAtCap();
+      const answered = (await post(
+        'decisions',
+        `${this.baseUrl}/decisions`,
+        this.key,
+        request,
+        {},
+        DECISION_RETRIES,
+        this.fetchImpl,
+        this.sleep,
+        this.signal
+      )) as Decision;
+      this.calls += 1;
+      this.cost += decisionCost(answered.usage);
+      return answered;
+    });
+    const answers = decisionAnswers(questions, decision);
+    this.cache?.set(cacheKey, answers);
+    return answers;
+  }
+
+  /** Throws CostCapReached once the spend has reached the cap: no new call starts. */
+  private stopAtCap(): void {
     if (this.cost >= this.maxCost)
       throw new CostCapReached(
         `Jev spend $${this.cost.toFixed(4)} reached the cap $${this.maxCost.toFixed(2)}`
       );
-    const decision = (await post(
-      'decisions',
-      `${this.baseUrl}/decisions`,
-      this.key,
-      request,
-      {},
-      DECISION_RETRIES,
-      this.fetchImpl,
-      this.sleep,
-      this.signal
-    )) as Decision;
-    this.calls += 1;
-    this.cost += decisionCost(decision.usage);
-    const answers = decisionAnswers(questions, decision);
-    this.cache?.set(cacheKey, answers);
-    return answers;
   }
 }
 

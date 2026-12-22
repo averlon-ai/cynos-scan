@@ -48,7 +48,7 @@ import type { BuildPlan, KnowledgeBaseModels } from './index';
 import { classify, inventory, type FileRow } from './inventory';
 import { askMany, choice, noul, type Answers } from './jev';
 import { countsAsSink, decidesAccess } from './labels';
-import { ARCHITECTURE_DOCS_ROLE, rolesOf, runsOnServer, type ArchitectureRole } from './roles';
+import { ARCHITECTURE_DOCS_ROLE, inArchitecture, rolesOf, type ArchitectureRole } from './roles';
 import {
   DESIGN_MODEL,
   ENTRY_P,
@@ -61,6 +61,7 @@ import {
   secretWindows,
   sinkFunctions,
   tokens,
+  withRoleFiles,
   type Entry,
   type SecretWindow,
 } from './plan';
@@ -529,14 +530,15 @@ export function pathFunctions(paths: FunctionPaths[]): string[] {
 
 /**
  * The roles of a file that make a change to it the review's business: the roles the review's
- * rounds read, of code that runs on the product's side, and architecture documentation. A role
+ * rounds read, of code that runs on the product's side or of a CI workflow (roles.ts
+ * inArchitecture), and architecture documentation. A role
  * the review only shows in its map (observability, build and release, a library's interface) or
  * a browser file's does not: most files hold one, and a gate that opens for most changes gates
  * nothing.
  */
 function gateRoles(answers: Answers | undefined): ArchitectureRole[] {
   return rolesOf(answers).filter(role =>
-    role === ARCHITECTURE_DOCS_ROLE ? true : LISTED_ROLES.includes(role) && runsOnServer(answers)
+    role === ARCHITECTURE_DOCS_ROLE ? true : LISTED_ROLES.includes(role) && inArchitecture(answers)
   );
 }
 
@@ -984,7 +986,8 @@ async function changeView(input: ViewInput, from: string, changes: Change[]): Pr
     Infinity
   );
   const qns = new Set(pathFunctions(walked));
-  const based = baseRows(plan.project, from, changes, run);
+  // The files as they were, a long data file with a role a product file as at HEAD.
+  const based = await withRoleFiles(client, baseRows(plan.project, from, changes, run), log);
   const labels = await labelChange(client, rows, based, functions, qns, changes, log);
   const entries = entryPoints(
     {
@@ -1111,7 +1114,7 @@ export async function buildDiffKnowledgeBase(
 
   // 1. The change, and every file of the checkout.
   const changes = gitChanges(plan.project, plan.base, run);
-  const rows = inventory(plan.project);
+  const rows = await withRoleFiles(client, inventory(plan.project), log);
   const byPath = new Map(rows.map(r => [r.path, r]));
   plan.step?.('files', `${changes.length} changed files`, { changed_files: changes.length });
 

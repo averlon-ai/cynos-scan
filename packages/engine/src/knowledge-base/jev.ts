@@ -11,7 +11,9 @@
  *              meaning of every answer
  *   state      a value too large for one call is asked in chunks, and the chunks' answers merged
  *   many       askMany asks about every item at once, CONCURRENCY at a time; one item that fails
- *              is counted, not fatal, and the cost cap stops the whole build
+ *              is counted, not fatal, and the cost cap stops the whole build. The build runs
+ *              several askMany calls together, so the client (CynosDecisions) also holds the
+ *              build's requests in flight to its own limit, MAX_DECISIONS_IN_FLIGHT
  */
 import type { CynosDecisions } from './cynos';
 
@@ -28,6 +30,7 @@ export const JEV_USD_PER_OUTPUT_TOKEN = 0;
  * well inside Jev's 131K-token window, with room for the questions.
  */
 export const MAX_STATE_CHARS = 90_000;
+/** The items one askMany call works through at once; the client caps the build's requests. */
 const CONCURRENCY = 16;
 
 /** One question: a yes/no `noul`, or a `choice` among the options its criteria name. */
@@ -128,7 +131,8 @@ function chunked(state: unknown): unknown[] {
 }
 
 /**
- * Asks `questions` about every (key, state) item, CONCURRENCY at a time. Returns the answers by key
+ * Asks `questions` about every (key, state) item, CONCURRENCY at a time, the client's request cap
+ * permitting (MAX_DECISIONS_IN_FLIGHT, cynos.ts). Returns the answers by key
  * and the number of items that failed; a failed item is left out. The cost cap stops the whole
  * build: it is rethrown, not counted.
  */

@@ -12,7 +12,7 @@ Establish the architecture:
 2. Follow inputs through real entry points, components, controls and sensitive operations. Identify
    the actors on each side of each boundary, the data or authority transferred, the protected
    assets, and the invariant each boundary must preserve (authentication, authorization, ownership,
-   tenant isolation, parsing, storage, outbound requests, execution, credentials). For a library's
+   tenant isolation, parsing, storage, outbound requests, execution, credentials). For routes found in tests or deleted lines, verify the app still serves them. For a library's
    API, identify which protections the library enforces by default and which its callers must
    enable or implement. A caller-controlled library or parser input can establish a boundary without evidence of an observed production deployment.
    For workers, extensions, native bindings, and tool APIs, distinguish available operations from enforced caller authority. Trace inherited permissions, brokered writes, ownership claims, and the component enforcing a restriction. Do not invent isolation between actors with the same authority.
@@ -157,7 +157,7 @@ each file with its own line numbers:
 
 The index lists every file (/scan/review/files.tsv: path, kind, lines, labels) and function
 (/scan/review/functions.tsv: function, path, start, end, labels). Labels: role:<role> a role
-the file plays in the architecture, one label per role (startup, server_routes, identity_check, permission_policy, credential_handling, code_execution_host, request_pipeline, input_parser, peer_protocol, messaging, outbound_client, data_store, library_api, configuration, deployment, observability, build_release, architecture_docs),
+the file plays in the architecture, one label per role (startup, server_routes, ci_workflow, identity_check, permission_policy, credential_handling, code_execution_host, request_pipeline, input_parser, peer_protocol, messaging, outbound_client, data_store, library_api, configuration, deployment, observability, build_release, architecture_docs),
 runs:client or runs:build code that runs in a browser or another client, or only while the
 product is built, entry:<n> entry points, input reads caller-controlled data, access-control
 decides authentication or authorization, sink:<kind> performs a sensitive operation. rg is there

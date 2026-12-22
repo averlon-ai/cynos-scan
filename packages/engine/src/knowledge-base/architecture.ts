@@ -36,12 +36,13 @@ import {
   ACCESS_CONTROL_ROLES,
   ARCHITECTURE_DOCS_ROLE,
   ARCHITECTURE_ROLES,
+  CI_WORKFLOW_ROLE,
   DATA_STORE_ROLE,
   DEPLOYMENT_ROLE,
+  inArchitecture,
   NON_PRODUCT,
   OUTBOUND_CLIENT_ROLE,
   rolesOf,
-  runsOnServer,
   SERVER_ROUTES_ROLE,
   type ArchitectureRole,
 } from './roles';
@@ -234,7 +235,7 @@ Establish the architecture:
 2. Follow inputs through real entry points, components, controls and sensitive operations. Identify
    the actors on each side of each boundary, the data or authority transferred, the protected
    assets, and the invariant each boundary must preserve (authentication, authorization, ownership,
-   tenant isolation, parsing, storage, outbound requests, execution, credentials). For a library's
+   tenant isolation, parsing, storage, outbound requests, execution, credentials). For routes found in tests or deleted lines, verify the app still serves them. For a library's
    API, identify which protections the library enforces by default and which its callers must
    enable or implement. A caller-controlled library or parser input can establish a boundary without evidence of an observed production deployment.
    For workers, extensions, native bindings, and tool APIs, distinguish available operations from enforced caller authority. Trace inherited permissions, brokered writes, ownership claims, and the component enforcing a restriction. Do not invent isolation between actors with the same authority.
@@ -433,6 +434,32 @@ function opening(row: FileRow, why: string, cap: number): Evidence[] {
 }
 
 /**
+ * Every line of a file, in consecutive pieces of at most `cap` tokens: the whole file when it is
+ * that small. A CI workflow's dangerous step can be in any job, so its opening alone is not enough,
+ * and pieces of a part's size let the pack place it however long it is.
+ */
+function chunks(row: FileRow, why: string, cap: number): Evidence[] {
+  const size = tokensOf((row.text ?? '').length + 8 * row.lines);
+  if (size <= cap) return [{ path: row.path, why, tokens: size }];
+  // A line costs its characters and its printed line number (renderPack); a piece takes lines
+  // until the next one would pass the cap.
+  const cost = (row.text ?? '').split('\n').map(line => line.length + 1 + 8);
+  const out: Evidence[] = [];
+  let start = 1;
+  let chars = 0;
+  for (const [i, c] of cost.entries()) {
+    if (chars && tokensOf(chars + c) > cap) {
+      out.push({ path: row.path, start, end: i, why, tokens: tokensOf(chars) });
+      start = i + 1;
+      chars = 0;
+    }
+    chars += c;
+  }
+  out.push({ path: row.path, start, end: cost.length, why, tokens: tokensOf(chars) });
+  return out;
+}
+
+/**
  * The whole file when it is small, otherwise slices of `important` functions (the first twelve
  * when none is), and the opening of a large file with no functions (a configuration reference):
  * its first forty lines alone are a licence header.
@@ -461,11 +488,12 @@ function primaryRole(
 /**
  * Evidence per architecture role, each list by role probability. A file appears once, under the
  * most central of the roles the file sweep gave it (roles.ts orders them), and code that runs only
- * in a browser or while the product is built gives none; a large file contributes its imports and
+ * in a browser or while the product is built gives none, except a CI workflow (roles.ts
+ * inArchitecture); a large file contributes its imports and
  * the functions its role makes relevant (entry points for server routes, sensitive operations for
  * a data store or an outbound client, every function of an access control, whose deciding
- * function has no label of its own, and the labelled functions otherwise), and a document its
- * opening.
+ * function has no label of its own, and the labelled functions otherwise), a document its
+ * opening, and a CI workflow every line, in pieces a pack part can hold.
  *
  * Startup and configuration files once gave every function: one 17,000-token startup file took
  * 13,500 of the 15,000 tokens of the startup share, and the request path beside it got one line.
@@ -486,7 +514,7 @@ export function evidenceByRole(input: ReviewInput): Map<ArchitectureRole, Eviden
     .filter((x): x is { row: FileRow; role: { role: ArchitectureRole; p: number } } => !!x.role)
     .filter(x => x.role.role === ARCHITECTURE_DOCS_ROLE || !NON_PRODUCT.test(x.row.path))
     .filter(
-      x => x.role.role === ARCHITECTURE_DOCS_ROLE || runsOnServer(input.roles.get(x.row.path))
+      x => x.role.role === ARCHITECTURE_DOCS_ROLE || inArchitecture(input.roles.get(x.row.path))
     )
     // Documentation nearest the root first (README and SECURITY before a vendored crate's README),
     // then by probability; code by probability. Documents sort after code, so the comparison is
@@ -499,21 +527,25 @@ export function evidenceByRole(input: ReviewInput): Map<ArchitectureRole, Eviden
     });
   for (const { row, role } of ranked) {
     const fns = byFile.get(row.path) ?? [];
+    // Deployment and documents are read from the top: they hold no functions to choose from. A CI
+    // workflow has none either, and its dangerous step can be any of its steps: every line goes.
     const pieces =
-      role.role === DEPLOYMENT_ROLE || role.role === ARCHITECTURE_DOCS_ROLE
-        ? doc(row, role.role)
-        : fileEvidence(
-            row,
-            fns,
-            role.role === SERVER_ROUTES_ROLE
-              ? entry
-              : role.role === DATA_STORE_ROLE || role.role === OUTBOUND_CLIENT_ROLE
-                ? sink
-                : ACCESS_CONTROL_ROLES.includes(role.role)
-                  ? () => true
-                  : f => entry(f) || sink(f),
-            role.role
-          );
+      role.role === CI_WORKFLOW_ROLE
+        ? chunks(row, role.role, MAX_DOC_TOKENS)
+        : role.role === DEPLOYMENT_ROLE || role.role === ARCHITECTURE_DOCS_ROLE
+          ? doc(row, role.role)
+          : fileEvidence(
+              row,
+              fns,
+              role.role === SERVER_ROUTES_ROLE
+                ? entry
+                : role.role === DATA_STORE_ROLE || role.role === OUTBOUND_CLIENT_ROLE
+                  ? sink
+                  : ACCESS_CONTROL_ROLES.includes(role.role)
+                    ? () => true
+                    : f => entry(f) || sink(f),
+              role.role
+            );
     out.get(role.role)?.push(...pieces);
   }
   return out;

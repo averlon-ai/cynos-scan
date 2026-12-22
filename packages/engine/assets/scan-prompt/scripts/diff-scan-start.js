@@ -4,7 +4,7 @@ const sh = (cmd, max = 60000) =>
   tools.exec_command({ cmd, yield_time_ms: 60000, max_output_tokens: max });
 const [refs, kb, tm] = await Promise.all([
   sh(
-    `cd "$CODEX_SECURITY_PLUGIN_ROOT" && for f in references/artifact-storage.md references/scan-runtime.md references/access-advisory.md references/security-guidance.md references/final-report.md skills/finding-discovery/SKILL.md skills/validation/SKILL.md skills/attack-path-analysis/SKILL.md; do echo "=== $f ==="; cat "$f"; done`
+    `cd "$CODEX_SECURITY_PLUGIN_ROOT" && for f in references/artifact-storage.md references/scan-runtime.md references/access-advisory.md references/security-guidance.md references/final-report.md skills/security-diff-scan/references/compact-phases.md skills/finding-discovery/SKILL.md skills/validation/SKILL.md skills/attack-path-analysis/SKILL.md; do echo "=== $f ==="; cat "$f"; done`
   ),
   // Read from the knowledge base's own directory, by name: upstream stages every knowledge base
   // side by side, where a pattern could match another's file.
@@ -15,6 +15,9 @@ const [refs, kb, tm] = await Promise.all([
 ]);
 text(refs.output);
 text(kb.output);
+// The registered scan's context, as the message that started this scan says to load it.
+const scan = await tools.mcp__codex_security__get_codex_security_scan_context({ scanId });
+text('SCAN CONTEXT ' + JSON.stringify(scan?.structuredContent ?? scan).slice(0, 2000));
 // scan-runtime.md: the scan's progress advanced to its threat-model phase. Its access advisory
 // is skipped: this scan runs on an API key alone, which access-advisory.md says to skip silently.
 const progress = phase =>

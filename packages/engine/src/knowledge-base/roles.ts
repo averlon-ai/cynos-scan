@@ -17,12 +17,14 @@ import { noul, type Answers } from './jev';
 
 /**
  * Every role, in the order of how central a file of that role is to the architecture: how the
- * product starts, where callers reach it and who they are, what runs on their behalf, then what it
- * talks to, stores and reads. A file of several roles is listed under the first of them.
+ * product starts, where callers and outside events reach it and who they are, what runs on their
+ * behalf, then what it talks to, stores and reads. A file of several roles is listed under the
+ * first of them.
  */
 export const ARCHITECTURE_ROLES = [
   'startup',
   'server_routes',
+  'ci_workflow',
   'identity_check',
   'permission_policy',
   'credential_handling',
@@ -48,6 +50,7 @@ export type ArchitectureRole = (typeof ARCHITECTURE_ROLES)[number];
  */
 export const STARTUP_ROLE = 'startup' satisfies ArchitectureRole;
 export const SERVER_ROUTES_ROLE = 'server_routes' satisfies ArchitectureRole;
+export const CI_WORKFLOW_ROLE = 'ci_workflow' satisfies ArchitectureRole;
 export const IDENTITY_CHECK_ROLE = 'identity_check' satisfies ArchitectureRole;
 export const PERMISSION_POLICY_ROLE = 'permission_policy' satisfies ArchitectureRole;
 export const CREDENTIAL_HANDLING_ROLE = 'credential_handling' satisfies ArchitectureRole;
@@ -80,11 +83,13 @@ export const ACCESS_CONTROL_ROLES: readonly ArchitectureRole[] = [
  * at 0.7 it still took in every table with a key column. The roles whose yes was already right at
  * 0.5 (startup, a library's interface, deployment, build and release, architecture documentation)
  * keep 0.5, and code execution host keeps 0.6, since its few files are all read and a missed
- * plugin loader is the costlier mistake.
+ * plugin loader is the costlier mistake. CI workflow keeps 0.6 for the same reason: a repository
+ * has a few, every one is read, and a missed one is a boundary no packet covers.
  */
 export const ROLE_P: Record<ArchitectureRole, number> = {
   startup: 0.5,
   server_routes: 0.7,
+  ci_workflow: 0.6,
   identity_check: 0.7,
   permission_policy: 0.7,
   credential_handling: 0.8,
@@ -111,15 +116,20 @@ export const RUNS_IN_BUILD = 'build';
 
 /**
  * Paths that describe, exercise or build-test the application rather than make it up:
- * documentation, examples, tests, test fixtures and CI or developer-container setup. Their files
- * keep no code or deployment role in the review (an example compose file is not this
- * application's deployment) and are not labelled files; documentation still counts as architecture
+ * documentation, examples, tests, test fixtures and developer-container setup. Their files keep no
+ * code or deployment role in the review (an example compose file is not this application's
+ * deployment) and are not labelled files; documentation still counts as architecture
  * documentation. The test directories match the ones inventory.ts already classifies as tests
  * (`spec`, `__tests__`, `cypress`), so a test directory cannot pass as product code here while
  * inventory treats it as tests (`spec/`, `reg-tests/`).
+ *
+ * CI directories (`.github`, `.circleci`, `.ci`) are not among them: their workflows run on events
+ * an outside party sends, with the repository's secrets (the CI workflow role). Their other files,
+ * issue templates, code owners, Dependabot settings, hold no role and so are not labelled files
+ * either.
  */
 export const NON_PRODUCT =
-  /(^|\/)(docs?|documentation|examples?|samples?|recipes|tests?|[a-z]*tests|[a-z-]*-tests?|__tests__|t|specs?|cypress|testdata|e2e|fixtures|changelog|\.github|\.ci|\.circleci|\.devcontainer)(\/|$)/;
+  /(^|\/)(docs?|documentation|examples?|samples?|recipes|tests?|[a-z]*tests|[a-z-]*-tests?|__tests__|t|specs?|cypress|testdata|e2e|fixtures|changelog|\.devcontainer)(\/|$)/;
 
 /** Whether a file holds a role: its answer reaches the role's probability. */
 export const hasRole = (answers: Answers | undefined, role: ArchitectureRole): boolean =>
@@ -145,3 +155,17 @@ export function runsOnServer(answers: Answers | undefined): boolean {
   const where = runsIn(answers);
   return where !== RUNS_IN_CLIENT && where !== RUNS_IN_BUILD;
 }
+
+/**
+ * Whether the architecture review takes a file in: code on the product's side, or a CI workflow,
+ * whose code runs only while the product is built but on events an outside party sends.
+ */
+export const inArchitecture = (answers: Answers | undefined): boolean =>
+  runsOnServer(answers) || hasRole(answers, CI_WORKFLOW_ROLE);
+
+/**
+ * Whether the sweep gives a file a role in the architecture: a role besides documentation, on a
+ * file the review takes in. A long data file with one is a product file (plan.ts withRoleFiles).
+ */
+export const hasArchitectureRole = (answers: Answers | undefined): boolean =>
+  rolesOf(answers).some(role => role !== ARCHITECTURE_DOCS_ROLE) && inArchitecture(answers);

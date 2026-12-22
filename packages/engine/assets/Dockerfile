@@ -7,15 +7,15 @@
 # not a code change. No credentials are baked in: the key arrives at run time
 # through `docker run -e CYNOS_API_KEY`.
 #
-#   docker build -t cynos-scan-scanner:0.9.1 packages/engine/assets
+#   docker build -t cynos-scan-scanner:0.12.1 packages/engine/assets
 #
 # The base is the multi-arch index digest of node:24-bookworm-slim, so the same
 # pin builds natively on amd64 and arm64 runners and laptops. It is written in the
 # FROM line itself, where Dependabot can update it.
 FROM node:24-bookworm-slim@sha256:dc26ae92c9fb15cf6b1d63e20f0944b2efe0f115b20e00be48fb23fceb061c54
 
-ARG CODEX_SECURITY_VERSION=0.9.1
-ARG CODEX_SECURITY_SHA256=f36c9b5dd9bc8c91b772d4a208034f69daca8baadd60f0ced388e40d69eb21f0
+ARG CODEX_SECURITY_VERSION=0.12.1
+ARG CODEX_SECURITY_SHA256=136cbd0dea29f643ac782540d46372b035ffc7b60d649251989defbb5710b220
 
 # git: codex-security reads repository metadata. python3: the plugin's helper
 # scripts (draft checks, finalizer, SARIF exporter). ripgrep: Codex's preferred
@@ -58,6 +58,10 @@ RUN case "${TARGETARCH}" in \
  && tar -xzf /tmp/cbm.tar.gz -C /usr/local/bin codebase-memory-mcp \
  && chmod 0755 /usr/local/bin/codebase-memory-mcp \
  && rm /tmp/cbm.tar.gz
+
+# Docker initializes a fresh output volume from this directory. Any runner uid
+# can create its private 0700 scan dir inside, as it can under /tmp.
+RUN install -d -m 1777 /scan/out
 
 # Unprivileged scan user (the base image's uid 1000). The workflow runs the
 # container as the runner's uid instead, so the mounted 0700 directories stay

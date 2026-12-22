@@ -55,7 +55,7 @@ const GATEWAY = 'https://gateway.example/openai/v1';
 
 const PLAN: ContainerPlan = {
   name: 'rv-test',
-  image: 'cynos-scan-scanner:0.9.1',
+  image: 'cynos-scan-scanner:0.12.1',
   actionRoot: '/opt/actions/assets',
   project: '/srv/out/stage/project',
   workspace: '/srv/out/stage/out',

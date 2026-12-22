@@ -1,6 +1,6 @@
 {
   "name": "@averlon-ai/cynos",
-  "version": "0.3.3",
+  "version": "0.3.4",
   "license": "Apache-2.0",
   "description": "Scan a repository for security issues on your own machine: upstream Codex Security through cynos, with a knowledge base",
   "type": "module",
@@ -31,7 +31,7 @@
     "format": "prettier --write \"src/**/*.ts\""
   },
   "dependencies": {
-    "@openai/codex-security": "0.9.1"
+    "@openai/codex-security": "0.12.1"
   },
   "devDependencies": {
     "@averlon-ai/cynos-scan-engine": "workspace:*",
