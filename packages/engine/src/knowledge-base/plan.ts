@@ -40,6 +40,8 @@ import { namedPaths, renderReview, reviewArchitecture } from './architecture';
 import { ACCESS_CONTROL_LABEL, countsAsSink, decidesAccess } from './labels';
 import {
   ARCHITECTURE_DOCS_ROLE,
+  CI_WORKFLOW_ROLE,
+  hasArchitectureRole,
   BUILD_RELEASE_ROLE,
   CODE_EXECUTION_HOST_ROLE,
   CONFIGURATION_ROLE,
@@ -63,7 +65,7 @@ import {
   STARTUP_ROLE,
   type ArchitectureRole,
 } from './roles';
-import { MANIFESTS, type FileRow } from './inventory';
+import { asProduct, MANIFESTS, type FileRow } from './inventory';
 import { askMany, choice, noul, type Answers, type Question, type Questions } from './jev';
 import {
   computeHypotheses,
@@ -223,6 +225,16 @@ export const ARCHITECTURE_ROLE_QUESTIONS: Record<ArchitectureRole, Question> = {
     'Does this file register, on the server side, the endpoints a caller reaches: a route table, URL map or router, handler or controller registration that names a path, method or command (a route decorator or annotation on a handler counts), RPC or GraphQL service registration, or the commands of a command-line tool?',
     'It declares which path, method, RPC method or command reaches which handler in the product it belongs to.',
     "Routing inside a browser or mobile app (pages, links, a front-end router or navigation), calls the file makes to another service's endpoints, a handler that is registered in another file, a module that only installs a handler which configuration, not this file, attaches to paths, an API specification or documentation that describes routes, or a test."
+  ),
+  // A CI system starts its pipelines on events an outside party can send (a pull request, a
+  // comment, a dispatch payload) and gives them the repository's secrets, so a workflow is a
+  // boundary although it runs only while the product is built. The systems are named because the
+  // decision model judges from one file: a pipeline file is recognised by its system's format and
+  // its path.
+  [CI_WORKFLOW_ROLE]: roleQuestion(
+    'Is this file a pipeline that a CI or CD system runs on events: a GitHub, Gitea or Forgejo Actions workflow or a local action (action.yml), a GitLab CI file or one it includes, a Jenkinsfile, an Azure Pipelines, CircleCI, Travis CI, Bitbucket Pipelines, Buildkite, Drone, Woodpecker, AppVeyor, Semaphore, Cirrus CI, TeamCity, Tekton or Harness pipeline, a SourceHut build manifest (.build.yml or .builds/), an AWS CodeBuild buildspec, a Google Cloud Build config, or pull-request automation such as an Atlantis config?',
+    "A CI or CD system reads this file to decide which jobs run on which events (a push, a pull request, a comment, a tag, a schedule, a dispatch or webhook) and which steps, commands and secrets each job runs, or it is a reusable step or template a pipeline runs (a GitHub action's action.yml, a GitLab or Azure Pipelines template it includes, a Tekton Task or Pipeline a run references).",
+    "A script or makefile that a pipeline calls but that defines no trigger or job, a build tool a developer runs, dependency-update or code-owner settings, issue or pull-request templates, the product's own deployment manifest, a pipeline shown in documentation, an example, a pipeline under a testdata or tests directory or in a sample repository used to test a CI tool, or code that parses or generates CI files."
   ),
   [IDENTITY_CHECK_ROLE]: roleQuestion(
     'Does code in this file establish who a caller is: check a password, session, token, signature, API key or client certificate, or log a caller in or out?',
@@ -898,6 +910,48 @@ export function packetSpec(packets: Packet[], review: Map<string, Set<string>>):
 // --------------------------------------------------------------------------- //
 // The plan
 // --------------------------------------------------------------------------- //
+
+/**
+ * The inventory, with each data file the file sweep gives a role in the architecture made the
+ * product file its name makes it.
+ *
+ * The inventory sets a long configuration or SQL file aside as a dump by its length alone
+ * (inventory.ts DATA_MAX_LINES): right for a translation table or seed data, wrong for a
+ * 2,500-line release pipeline, a Helm chart's values or a schema with credential columns. Length
+ * cannot tell them apart; the sweep's roles can, since a dump gets none. So the data files are
+ * swept first, before anything reads the product files:
+ *
+ *   locales/en.json            no role                       stays data
+ *   .github/workflows/ci.yml   ci_workflow, runs:build       config: a CI workflow
+ *   helm/values.yaml           deployment                    config
+ *
+ * The full sweep sends the same requests later, so the cache answers them.
+ */
+export async function withRoleFiles(
+  client: Pick<CynosDecisions, 'decide'>,
+  rows: FileRow[],
+  log: (message: string) => void
+): Promise<FileRow[]> {
+  const data = rows.filter(r => r.kind === 'data' && r.text !== undefined);
+  if (!data.length) return rows;
+  const { answers } = await askMany(
+    client,
+    data.map(r => [r.path, { path: r.path, content: r.text }] as [string, unknown]),
+    FILE_SWEEP_QUESTIONS,
+    log
+  );
+  const promoted = new Map(
+    data.flatMap(r => {
+      const row = hasArchitectureRole(answers.get(r.path)) ? asProduct(r) : undefined;
+      return row ? [[r.path, row] as const] : [];
+    })
+  );
+  if (promoted.size)
+    log(
+      `${promoted.size} data files have a role in the architecture, reviewed as product files: ${[...promoted.keys()].slice(0, 8).join(', ')}${promoted.size > 8 ? ', ...' : ''}`
+    );
+  return rows.map(r => promoted.get(r.path) ?? r);
+}
 
 /** Every label of a whole repository: what the architecture review and the packet design read. */
 export interface RepositoryLabels {

@@ -40,7 +40,7 @@ import { CodeGraph, type FunctionNode, type GraphTransport, graphTransport } fro
 import { inventory } from './inventory';
 import { CynosChat, CynosDecisions, type ReviewModel } from './cynos';
 import { maintainedThreatModel, type ReviewStats } from './architecture';
-import { planScan, tokens, type Repository } from './plan';
+import { planScan, tokens, withRoleFiles, type Repository } from './plan';
 
 export { buildDiffKnowledgeBase, type DiffBuildPlan, type DiffKnowledgeBaseSummary } from './diff';
 
@@ -161,8 +161,10 @@ export async function buildKnowledgeBase(
   mkdirSync(home, { recursive: true, mode: 0o700 });
   mkdirSync(output, { recursive: true, mode: 0o700 });
 
-  // 1. The files, and the product files a packet reviews.
-  const rows = inventory(plan.project);
+  // 1. The files, and the product files a packet reviews: a long data file too when the file sweep
+  // gives it a role in the architecture.
+  if (plan.cacheDir) client.cache = new AnswerCache(join(plan.cacheDir, ANSWERS_FILE));
+  const rows = await withRoleFiles(client, inventory(plan.project), log);
   const product = productRows(rows).filter(r => r.text);
   plan.step?.('files', `${rows.length} files, ${product.length} product files`, {
     files: rows.length,
@@ -171,7 +173,6 @@ export async function buildKnowledgeBase(
 
   // 2. The code graph, reused when the checkout is unchanged; the container is removed whatever
   // happens.
-  if (plan.cacheDir) client.cache = new AnswerCache(join(plan.cacheDir, ANSWERS_FILE));
   const checkout = checkoutHash(rows);
   const storedGraph = plan.cacheDir ? loadGraph(plan.cacheDir, checkout) : undefined;
   let index: Record<string, unknown>;

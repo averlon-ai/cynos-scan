@@ -19,6 +19,7 @@ submit one. The workbench writes scan-manifest.json and findings.json from your 
 
   Leave out the fields the workbench derives (it rejects them with "expected never"), for example
   `reviewState.mode`, `reviewState.inventoryStrategy` and `reviewState.receiptRefs`.
+
 - **The tool is the check.** It validates each draft against its schema
   (`"$CODEX_SECURITY_PLUGIN_ROOT/schemas/tools/scan-draft.schema.json"`) and either accepts it or
   lists every problem, so do not read the schema or example scans first. If it lists problems,
@@ -40,15 +41,15 @@ submit one. The workbench writes scan-manifest.json and findings.json from your 
 - **The manifest.** The workbench fills `status`, `startedAt`, `completedAt` and the other metadata
   itself: those values are expected, not a mistake to repair. Never hand-edit scan-manifest.json
   or findings.json; to change them, submit another draft.
-- **Finishing.** A reply that contains no tool call ends your turn, and ending your turn finishes
-  the scan: until the draft tool has accepted a `complete: true` draft, every reply makes a tool
-  call (while a helper is still running, a `wait_agent` call). Ending your turn without an
-  accepted `complete: true` draft fails the scan. The workbench wrote both canonical files when it
-  accepted the draft: never list, read or edit them afterwards.
-- **After the accepted draft.** An accepted `complete: true` draft finishes the scan. Submit again
-  only if it leaves open a surface or task you did finish, and then only a whole draft that is
-  `complete: true` again: the scan's completeness is its last draft's, so a `complete: false`
-  draft after it fails the scan.
+- **Finishing.** Your turn ends at the first reply that makes no tool call, and that ends the
+  scan. So make a tool call in every reply (`wait_agent` while a helper is still running) until
+  the draft tool has accepted a `complete: true` draft and you have made the calls your workflow
+  says come after it. If your turn ends before that draft is accepted, the scan fails.
+- **After the accepted draft.** An accepted `complete: true` draft is the scan's result, and the
+  workbench wrote scan-manifest.json and findings.json from it: never read or edit them afterwards.
+  Submit again only if the draft leaves open a surface or task you did finish, and then only a whole
+  draft that is `complete: true` again: the scan's completeness is its last draft's, so a
+  `complete: false` draft after it fails the scan.
 - **Findings already submitted.** The workbench keeps the findings of earlier drafts and matches a
   finding to its earlier version by its `ruleId`, `identity` and locations: a later draft that
   changes one of those adds a second finding instead of replacing the first, and a draft with

@@ -205,6 +205,7 @@ describe('diff-scan-start.js', () => {
           ? '# Knowledge base index: a diff'
           : 'references',
     mcp: {
+      get_codex_security_scan_context: () => ({ structuredContent: { scan: { mode: 'diff' } } }),
       update_codex_security_scan_progress: (args: Record<string, unknown>) => ({
         structuredContent: {
           scan: { userContext: args['phase'] === 'discovery' ? 'Focus on tenants.' : '' },
@@ -218,7 +219,7 @@ describe('diff-scan-start.js', () => {
     },
   });
 
-  it('keeps the threat model in a draft, reads every page of review items, then enters discovery', async () => {
+  it('loads the scan, keeps the threat model in a draft, reads every page of review items, then enters discovery', async () => {
     const { calls, stored, output } = await run(
       'diff-scan-start.js',
       answers({
@@ -228,6 +229,7 @@ describe('diff-scan-start.js', () => {
       })
     );
     expect(calls.map(c => c.tool)).toEqual([
+      'get_codex_security_scan_context',
       'update_codex_security_scan_progress',
       'record_codex_security_scan_draft',
       'prepare_codex_security_review_items',
@@ -240,7 +242,7 @@ describe('diff-scan-start.js', () => {
       'threat_model',
       'discovery',
     ]);
-    expect(calls[1]!.args).toMatchObject({ complete: false, threatModel, findings: [] });
+    expect(calls[2]!.args).toMatchObject({ complete: false, threatModel, findings: [] });
     expect(stored.get('threatModel')).toEqual(threatModel);
     expect((stored.get('reviewItems') as { path: string }[]).map(i => i.path)).toEqual([
       'a.py',
@@ -262,18 +264,26 @@ describe('diff-scan-start.js', () => {
 });
 
 describe('full-scan-start.js', () => {
-  it('reads the references and the index in one script, and calls no scan tool', async () => {
-    const { calls, commands } = await run('full-scan-start.js', { exec: () => 'text', mcp: {} });
-    // Upstream's runtime setup; not core-scan.md, the workflow the lead has just read. Its
-    // preflight and the Daybreak advisory are not a cynos scan's (upstream retired the one; an
-    // API-key session skips the other).
+  it('reads the references, the root policy and the index in one script, and calls no scan tool', async () => {
+    const { calls, commands, output } = await run('full-scan-start.js', {
+      exec: cmd => (cmd.includes('resolve-security-md') ? '' : 'text'),
+      mcp: {},
+    });
+    // Upstream's runtime setup and its SDK handoff; not core-scan.md, the workflow the lead has
+    // just read. scan-prologue.md is Deep's alone, and the launch message carries the Daybreak
+    // advisory when a session needs it.
     expect(commands[0]).toContain(
-      'for f in scan-prologue.md scan-runtime.md access-advisory.md finding-detail-fields.md;'
+      'for f in references/scan-runtime.md references/finding-detail-fields.md skills/security-scan/references/scan-results.md;'
     );
-    expect(commands[1]).toContain('cat "$CODEX_SECURITY_KNOWLEDGE_BASE"/*code-graph*;');
+    // The launch message has the lead resolve the root's SECURITY.md; a repository without one
+    // prints nothing, which the script says.
+    expect(commands[1]).toContain('--helper resolve-security-md');
+    expect(commands[1]).toContain('--scope . --out -');
+    expect(output).toContain('=== SECURITY.md POLICY (repository root) ===\n(none)');
+    expect(commands[2]).toContain('cat "$CODEX_SECURITY_KNOWLEDGE_BASE"/*code-graph*;');
     // The briefs, listed so the lead starts helpers without checking them; the helpers'
     // instructions are theirs alone.
-    expect(commands[1]).toEndWith(BRIEFS);
+    expect(commands[2]).toEndWith(BRIEFS);
     expect(calls).toEqual([]);
   });
 });

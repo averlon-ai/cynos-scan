@@ -59,8 +59,13 @@ const BINARY_EXT = new Set(
     ' '
   )
 );
+/**
+ * Dependencies, caches and build output. A tracked build/ is not among them: build output is
+ * ignored, so the build/ git lists is source (vscode's Azure Pipelines and gulp scripts under
+ * build/, the TypeScript compiler's own build mode in tsc/internal/execute/build/).
+ */
 const SKIP_DIRS = new Set(
-  'node_modules vendor third_party dist build .next coverage __pycache__ .git bower_components target .venv venv'.split(
+  'node_modules vendor third_party dist .next coverage __pycache__ .git bower_components target .venv venv'.split(
     ' '
   )
 );
@@ -69,7 +74,10 @@ const TEST_DIRS = new Set(
   'test tests __tests__ spec specs cypress e2e testdata fixtures'.split(' ')
 );
 const DATA_DIRS = new Set(['i18n', 'locales', 'locale', 'translations', 'lang']);
-/** A config, data or SQL file longer than this is a dump (i18n, seed data, schema). */
+/**
+ * A config, data or SQL file longer than this is a dump (i18n, seed data, schema), unless the file
+ * sweep gives it a role in the architecture (asProduct).
+ */
 const DATA_MAX_LINES = 1000;
 const LOCK_FILES = new Set(
   'package-lock.json yarn.lock pnpm-lock.yaml poetry.lock Pipfile.lock go.sum Cargo.lock composer.lock Gemfile.lock .terraform.lock.hcl'.split(
@@ -126,13 +134,30 @@ export function classify(path: string, text: string | undefined): [string, strin
       lineCount >= DATA_MAX_LINES)
   )
     return ['data', ''];
-  if (TEMPLATE_EXT.has(ext)) return ['template', ''];
-  if (CONFIG_EXT.has(ext) || MANIFESTS.has(name) || name.startsWith('.env')) return ['config', ''];
-  if (DOC_EXT.has(ext) || DOC_NAME.test(ext === '.txt' ? name.slice(0, -4) : name))
-    return ['docs', ''];
-  if (OTHER_EXT.has(ext) || OTHER_NAMES.has(name)) return ['other', ''];
+  return [kindByName(name, ext), ''];
+}
+
+/** A file's kind by its name alone, for one no rule above set aside. */
+function kindByName(name: string, ext: string): string {
+  if (TEMPLATE_EXT.has(ext)) return 'template';
+  if (CONFIG_EXT.has(ext) || MANIFESTS.has(name) || name.startsWith('.env')) return 'config';
+  if (DOC_EXT.has(ext) || DOC_NAME.test(ext === '.txt' ? name.slice(0, -4) : name)) return 'docs';
+  if (OTHER_EXT.has(ext) || OTHER_NAMES.has(name)) return 'other';
   // Nothing set it aside: any language, script, infrastructure as code or interface definition.
-  return ['code', ''];
+  return 'code';
+}
+
+/**
+ * A data file as the product file its name makes it, or undefined when its name makes it none (a
+ * CSV, a long changelog): what a data file becomes once the file sweep gives it a role in the
+ * architecture (plan.ts withRoleFiles), since the length rule cannot tell a release pipeline from
+ * a translation table.
+ */
+export function asProduct(row: FileRow): FileRow | undefined {
+  const name = basename(row.path);
+  const ext = extname(name).toLowerCase();
+  const kind = DATA_EXT.has(ext) ? 'data' : kindByName(name, ext);
+  return PRODUCT_KINDS.has(kind) ? { ...row, kind } : undefined;
 }
 
 /**

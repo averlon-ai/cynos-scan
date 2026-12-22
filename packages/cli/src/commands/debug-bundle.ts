@@ -174,7 +174,7 @@ export function leaveOut(relativePath: string): string | undefined {
   const parts = relativePath.split(/[\\/]/);
   if (/^(auth|credentials)(\..*)?\.json$/i.test(name) || name === '.credentials.json')
     return 'credentials';
-  if (/\.(sqlite3?|db)(-wal|-shm)?$/i.test(name)) return 'database';
+  if (/\.(sqlite3?|db)(-wal|-shm|-journal)?$/i.test(name)) return 'database';
   if (/\.(zst|gz|tgz|zip|xz|bz2)$/i.test(name)) return 'compressed: cannot be scrubbed';
   if (
     parts.includes('sessions') ||

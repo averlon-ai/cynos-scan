@@ -5,7 +5,7 @@
  * Codex sandboxes every command with Bubblewrap, which needs nested user and mount
  * namespaces. Docker's default seccomp profile forbids them, and on Ubuntu 24.04 so does
  * AppArmor's unprivileged-userns restriction, so every container runs with upstream's own
- * hardening (tag npm-v0.9.1): --cap-drop ALL, no-new-privileges, upstream's seccomp profile
+ * hardening (tag npm-v0.12.1): --cap-drop ALL, no-new-privileges, upstream's seccomp profile
  * and, when loaded, upstream's AppArmor profile. Codex's sandbox stays on.
  *
  * The container runs as the runner's uid, not the image's `node`, so the 0700 mounts stay
@@ -79,6 +79,7 @@ import type {
   ReviewAgentPlan,
   RuntimeCommand,
   RuntimeOptions,
+  ScanCommand,
   ScanPaths,
   ScanRuntime,
 } from './index';
@@ -154,10 +155,17 @@ export function bind(
  * The caller's checkout (read-only: nothing the scanner writes reaches it), and the run's output
  * and Codex state. Codex's temporary directory inside that state is a tmpfs (codexTmpMount).
  */
-export function mounts(project: string, workspace: string, hostPaths: HostPaths = []): string[] {
+export function mounts(
+  project: string,
+  workspace: string,
+  hostPaths: HostPaths = [],
+  outputFrom?: string
+): string[] {
   return [
     ...bind(project, C_PROJECT, hostPaths),
-    ...bind(join(workspace, 'out'), C_OUT, hostPaths, true),
+    ...(outputFrom
+      ? ['--volumes-from', outputFrom]
+      : bind(join(workspace, 'out'), C_OUT, hostPaths, true)),
     ...bind(join(workspace, 'state'), C_STATE, hostPaths, true),
   ];
 }
@@ -242,7 +250,8 @@ export interface ContainerPlan {
 export function dockerScanCommand(
   plan: ContainerPlan,
   options: ScanOptions,
-  kind: RunKind
+  kind: RunKind,
+  outputFrom?: string
 ): string[] {
   const command = [
     'docker',
@@ -256,7 +265,7 @@ export function dockerScanCommand(
     ...runnerIdentity(plan.uid, plan.gid),
     ...hardeningOptions(plan.actionRoot, plan.apparmor),
     ...containerEnvironment(),
-    ...mounts(plan.project, plan.workspace, plan.hostPaths),
+    ...mounts(plan.project, plan.workspace, plan.hostPaths, outputFrom),
     ...codexTmpMount(plan.uid, plan.gid),
     ...bind(join(plan.workspace, RUN_PROMPT_FILE), C_PROMPT, plan.hostPaths),
     ...bind(join(plan.workspace, MODEL_CATALOG_FILE), C_MODEL_CATALOG, plan.hostPaths),
@@ -297,6 +306,40 @@ export function dockerScanCommand(
   // None of these needs the network; proving that is part of the check.
   if (kind === 'preflight' || !makesModelCalls(options)) command.push('--network', 'none');
   return [...command, plan.image, ...scanArguments(options, DOCKER_PATHS)];
+}
+
+/**
+ * On Docker Desktop for Mac, concurrent Codex sandboxes on a shared directory can lose
+ * .agents between Bubblewrap's mount and read-only remount. Give /scan/out its own Linux
+ * volume. A never-started container owns it so the scanner can still use --rm (it holds
+ * the key), even when killed. Copy partial output too, before the engine reads the reports.
+ */
+export async function withOutputVolume<T>(
+  plan: Pick<ContainerPlan, 'image' | 'workspace' | 'name'>,
+  scan: (holder: string) => Promise<T>,
+  run: Runner = runCommand
+): Promise<T> {
+  const env = dockerEnvironment();
+  const created = run(
+    'docker',
+    ['create', '--name', `${plan.name}-out`, '-v', C_OUT, plan.image],
+    env
+  );
+  if (created.status !== 0)
+    throw new Error(`Creating the scan output volume failed: ${created.stderr.trim()}`);
+  const holder = created.stdout.trim();
+  try {
+    return await scan(holder);
+  } finally {
+    const copied = run('docker', ['cp', `${holder}:${C_OUT}/.`, join(plan.workspace, 'out')], env);
+    if (copied.status !== 0)
+      throw new Error(
+        `Copying scan output failed: ${copied.stderr.trim()}. Output kept in ${holder}:${C_OUT}.`
+      );
+    const removed = run('docker', ['rm', '-v', holder], env);
+    if (removed.status !== 0)
+      throw new Error(`Removing scan output container ${holder} failed: ${removed.stderr.trim()}`);
+  }
 }
 
 // --------------------------------------------------------------------------- //
@@ -839,17 +882,23 @@ export class DockerRuntime implements ScanRuntime {
   ): RuntimeCommand {
     const name = kind === 'scan' ? this.runName : `${this.runName}-preflight`;
     const interactive = Boolean(options.interactive) && kind === 'scan';
-    return {
-      argv: dockerScanCommand(
-        this.container(name, layout.workspace, layout.project),
-        options,
-        kind
-      ),
+    const plan = this.container(name, layout.workspace, layout.project);
+    const command: ScanCommand = {
+      argv: dockerScanCommand(plan, options, kind),
       env: dockerEnvironment(key),
       name,
       // `docker run -it` takes the whole terminal: the container's tty carries both streams.
       ...(interactive ? { stdio: 'inherit' as const } : {}),
     };
+    // Only a Mac shares the output with Docker Desktop through the affected filesystem.
+    // Record the actual container ID in run.json once Docker has allocated the volume.
+    if (process.platform === 'darwin')
+      command.withOutput = scan =>
+        withOutputVolume(plan, holder => {
+          command.argv = dockerScanCommand(plan, options, kind, holder);
+          return scan();
+        });
+    return command;
   }
 
   /** upstream's container check: Codex's sandbox in the image, under the scan's hardening. */

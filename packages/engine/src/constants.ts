@@ -117,7 +117,7 @@ export const C_MODEL_CATALOG = '/scan/model-catalog.json';
 
 /**
  * Codex's base instructions: openai/codex codex-rs/models-manager/prompt.md at tag
- * rust-v0.167.0 (the Codex that codex-security 0.9.1 pins), vendored byte for byte as
+ * rust-v0.172.0 (the Codex that codex-security 0.12.1 pins), vendored byte for byte as
  * codex-base-instructions.md. A catalog entry must carry them, and they are what Codex gives a
  * model it has no metadata for, so the catalog changes the window and nothing else.
  */
@@ -219,7 +219,7 @@ export function codexOverrides(modelCatalog: string): string[] {
 }
 
 /**
- * openai/codex-security plugins/codex-security at tag npm-v0.9.1: the workflow files a scan
+ * openai/codex-security plugins/codex-security at tag npm-v0.12.1: the workflow files a scan
  * replaces with ours (assets/scan-prompt/<path>, scan-plugin.ts), by plugin-relative path, for each
  * kind of scan. A full scan's lead follows security-scan's SKILL.md and its core-scan.md; a diff's,
  * security-diff-scan's SKILL.md. Ours are written against these: upstream's policy word for word,
@@ -229,16 +229,16 @@ export function codexOverrides(modelCatalog: string): string[] {
 export const REPLACED_WORKFLOW_SHA256: Record<'full' | 'diff', Record<string, string>> = {
   full: {
     'skills/security-scan/SKILL.md':
-      '99cfcbbaa9d5b0450881ec752a116888b05b7fe21ea7af28fd22d088882dcd46',
-    'references/core-scan.md': '0e301a70d9f20acbb797f5eafcac84c09dd0513991714812d5c4f7b1f64a4a89',
+      '66400936728f2d35d683df08e27f5b4bffa440915985a79376537095d1bfdb82',
+    'references/core-scan.md': 'a3f8bec3cdf8a32d37a19893dd9107858084355668a1af5670395e9e9840aa54',
   },
   diff: {
     'skills/security-diff-scan/SKILL.md':
-      '09232fd5d96cfed2a5bdccd176c09b7e9ca53ebd7ac136d283bec884fde94b0d',
+      '080d7247a2654ddd1e9be9f8b902b9b69d460e1282696722da0090b895a0c25a',
   },
 };
 
-/** openai/codex-security docker/ at tag npm-v0.9.1, vendored byte for byte. */
+/** openai/codex-security docker/ at tag npm-v0.12.1, vendored byte for byte. */
 export const PROFILE_SHA256: Record<string, string> = {
   'codex-security-seccomp.json': '3a798a9ffc8e9d9743cdbd9e014b07265ff76a695a703049d62655de61f0bdbe',
   'codex-security.apparmor': 'bcfee32927deb02ce279b2d18e55b1780acdf8324232e7bc0424011eadd8c855',

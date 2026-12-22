@@ -36,9 +36,9 @@ import { fileURLToPath } from 'node:url';
 /** The upstream this engine runs, and the Codex that upstream pins. */
 export const UPSTREAM_PIN = {
   package: '@openai/codex-security',
-  version: '0.9.1',
+  version: '0.12.1',
   codexPackage: '@openai/codex',
-  codexVersion: '0.167.0',
+  codexVersion: '0.172.0',
 } as const;
 
 export interface Upstream {

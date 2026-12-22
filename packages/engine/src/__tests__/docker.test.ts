@@ -23,6 +23,7 @@ import {
   C_KB_INDEX,
   C_KNOWLEDGE_BASE,
   C_MODEL_CATALOG,
+  C_OUT,
   C_PLUGIN,
   C_RUBRIC,
   C_FALSE_POSITIVES,
@@ -42,11 +43,13 @@ import {
 } from '../constants';
 import { REVIEW_MODEL } from '../knowledge-base/architecture';
 import { discardWorkspace, prepareWorkspace } from '../layout';
+import type { Runner } from '../processes';
 import {
   appArmorProfileLoaded,
   copyBundledPlugin,
   dockerScanCommand,
   provideImage,
+  withOutputVolume,
   type ContainerPlan,
 } from '../runtime/docker';
 import { writeModelCatalog, type ScanOptions } from '../scan-command';
@@ -55,7 +58,7 @@ import { UPSTREAM_PIN } from '../upstream';
 
 const PLAN: ContainerPlan = {
   name: 'cs-test',
-  image: 'cynos-scan-scanner:0.9.1',
+  image: 'cynos-scan-scanner:0.12.1',
   actionRoot: '/action',
   project: '/workspace/repository',
   workspace: '/stage',
@@ -145,6 +148,18 @@ describe('writeModelCatalog', () => {
 });
 
 describe('dockerScanCommand', () => {
+  it('uses the private volume for active output only, including during preflight', () => {
+    for (const kind of ['scan', 'preflight'] as const) {
+      const args = dockerScanCommand(PLAN, OPTIONS, kind, 'holder');
+      expect(after(args, '--volumes-from')).toBe('holder');
+      expect(args).not.toContain(`/stage/out:${C_OUT}`);
+      expect(args).toContain(`/stage/state:${C_STATE}`);
+      expect(args).toContain('--rm');
+      expect(after(args, '--output-dir')).toBe(`${C_OUT}/scan`);
+    }
+    expect(command()).toContain(`/stage/out:${C_OUT}`);
+  });
+
   it('passes the key by name only', () => {
     const args = command();
     expect(after(args, '-e') === KEY_VARIABLE || args.includes(KEY_VARIABLE)).toBe(true);
@@ -346,6 +361,67 @@ describe('dockerScanCommand', () => {
 
   it('omits verbose when asked', () => {
     expect(command({ verbose: false })).not.toContain('--verbose');
+  });
+});
+
+describe('the Docker output volume', () => {
+  function docker(calls: string[][], fail?: string): Runner {
+    return (program, args, env) => {
+      expect(env).toBeDefined();
+      expect(env?.[KEY_VARIABLE]).toBeUndefined();
+      calls.push([program, ...args]);
+      if (args[0] === fail) return { status: 1, stdout: '', stderr: 'disk full' };
+      return { status: 0, stdout: 'holder-id\n', stderr: '' };
+    };
+  }
+
+  it.each([0, 2, 137])('copies all output after exit %i before removing the volume', async code => {
+    const calls: string[][] = [];
+    const result = await withOutputVolume(
+      PLAN,
+      async holder => {
+        calls.push(['scan', holder]);
+        return code;
+      },
+      docker(calls)
+    );
+    expect(result).toBe(code);
+    expect(calls).toEqual([
+      ['docker', 'create', '--name', 'cs-test-out', '-v', C_OUT, PLAN.image],
+      ['scan', 'holder-id'],
+      ['docker', 'cp', `holder-id:${C_OUT}/.`, '/stage/out'],
+      ['docker', 'rm', '-v', 'holder-id'],
+    ]);
+  });
+
+  it('cleans up if the scanner cannot start', async () => {
+    const calls: string[][] = [];
+    await expect(
+      withOutputVolume(
+        PLAN,
+        async () => {
+          throw new Error('spawn failed');
+        },
+        docker(calls)
+      )
+    ).rejects.toThrow('spawn failed');
+    expect(calls.at(-1)).toEqual(['docker', 'rm', '-v', 'holder-id']);
+  });
+
+  it('leaves the only copy recoverable if docker cp fails', async () => {
+    const calls: string[][] = [];
+    await expect(withOutputVolume(PLAN, async () => 0, docker(calls, 'cp'))).rejects.toThrow(
+      `disk full. Output kept in holder-id:${C_OUT}`
+    );
+    expect(calls.at(-1)?.[1]).toBe('cp');
+  });
+
+  it('leaves an existing container alone if creation fails', async () => {
+    const calls: string[][] = [];
+    await expect(withOutputVolume(PLAN, async () => 0, docker(calls, 'create'))).rejects.toThrow(
+      'Creating the scan output volume failed'
+    );
+    expect(calls).toHaveLength(1);
   });
 });
 

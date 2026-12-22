@@ -17,12 +17,12 @@ The scan's lead starts every helper in its first two replies. Each helper starts
 | Term                   | Meaning                                                                                                                 |
 | ---------------------- | ----------------------------------------------------------------------------------------------------------------------- |
 | build                  | One construction of the knowledge base, before the scan.                                                                |
-| product file           | A code, template or configuration file. Vendored, generated, test, data and documentation files are not product files.  |
+| product file           | A code, template or configuration file. Vendored, generated, test, data and documentation files are not product files; a data file is one when the file sweep gives it an architecture role. |
 | decision model         | A low-cost model that answers fixed questions about one file or function, with a probability for each answer.           |
 | label                  | One answer of the decision model, with its probability.                                                                 |
 | file sweep             | The questions asked of every text file in one request: its architecture roles, where it runs, its secret.               |
-| labelled file          | A product file outside documentation, tests and CI that has an architecture role or a security label.                   |
-| role file              | A labelled file of the product's side with an architecture role the rounds list.                                        |
+| labelled file          | A product file outside documentation, examples and tests that has an architecture role or a security label.            |
+| role file              | A labelled file of the product's side, or a CI workflow, with an architecture role the rounds list.                    |
 | round                  | One session after the first: it gets the threat model so far and the role files that no session has opened.             |
 | threat model           | The product's assets, trust boundaries, attackers, security objectives and assumptions, each statement cited to source. |
 | threat-modelling agent | The Codex agent that writes the threat model.                                                                           |
@@ -49,6 +49,7 @@ sequenceDiagram
     participant S as Scan (lead and helpers)
 
     Note over B: Inventory: every file and its kind
+    B->>J: each data file (file sweep): a product file when it has an architecture role
     B->>G: index the checkout
     G-->>B: functions, line ranges, calls
 
@@ -102,6 +103,13 @@ language and any framework. All later stages read these labels.
 
 **Input.** The product files, every text file, and the code graph's functions.
 
+**Long data files first.** The inventory sets a configuration or SQL file of 1,000 lines or more
+aside as data by its length alone: right for a translation table or seed data, wrong for a
+2,500-line release pipeline or a Helm chart's values. So the file sweep is asked of the data files
+before anything else, and one it gives an architecture role on the product's side or as a CI
+workflow becomes the product file its name makes it. A dump gets no role and stays data. The later
+sweep of every text file sends the same requests and is answered from the cache.
+
 **Questions.** The decision model answers each question with a probability.
 
 | Asked of          | Question                                                                                                                                               |
@@ -125,6 +133,7 @@ look like the role and do not.
 | ------------------------ | ---------------------------------------------------------------------------- |
 | startup                  | starts or assembles the product's process                                    |
 | server routes            | registers, on the server side, the endpoints a caller reaches                |
+| CI workflow              | is a pipeline a CI or CD system runs on events: a push, a PR, a comment      |
 | identity check           | establishes who a caller is: sessions, tokens, keys, signatures              |
 | permission and policy    | decides what a caller may do: roles, tenancy, ownership, quotas              |
 | credential handling      | issues, stores or protects keys, tokens, passwords and secrets               |
@@ -142,6 +151,12 @@ look like the role and do not.
 | build and release        | builds, packages or releases the product                                     |
 | architecture docs        | explains the product's components, deployment or security posture            |
 
+A CI workflow runs only while the product is built, yet an outside party starts it (a pull
+request, a comment, a dispatch payload) with the repository's secrets. So it is the one build-time
+file the architecture review reads, and CI directories are not set aside with documentation and
+tests. Its question names the CI systems, since the decision model sees one file and recognises a
+pipeline by its system's format and path.
+
 A file that holds a secret is asked again in 40-line windows. The baseline auditor then reads a
 few windows, not the whole file.
 
@@ -152,7 +167,7 @@ few windows, not the whole file.
 | entry points   | Functions with entry-point probability 0.3 or more. A file with the label and no such function is an entry point itself. |
 | sinks          | Functions that perform a sensitive operation.                                                                            |
 | baseline       | Product files with attack-path probability 0.3 or more, and product files with no answer.                                |
-| labelled files | Product files outside documentation, tests and CI with a role, an access-control label, an entry point or a sink.        |
+| labelled files | Product files outside documentation, examples and tests with a role, an access-control label, an entry point or a sink. |
 
 **Checks.**
 
@@ -160,7 +175,7 @@ few windows, not the whole file.
   are not reliable then.
 - The build stops when the decision model's cost reaches its limit.
 - An architecture role counts at its own probability: 0.7 for most roles, 0.8 for credential
-  handling, 0.6 for code execution host, 0.5 for startup, library API, deployment, build and
+  handling, 0.6 for code execution host and CI workflow, 0.5 for startup, library API, deployment, build and
   release and architecture documentation. The decision model says yes with a high probability to
   a file that only touches a role's subject.
 
@@ -208,7 +223,7 @@ threat model describes this repository's code, and every statement in it cites t
 
    A round lists only files whose code runs on the product's side: a browser page that defines
    front-end routes, or a build script, is in the map and never in a round's list, and counts
-   toward no role. A file with several roles is listed once, under the first of its roles in the
+   toward no role. A CI workflow is listed although it runs at build time. A file with several roles is listed once, under the first of its roles in the
    order below that is not yet covered, and once read counts toward every role it holds.
 
    Each listed role is covered when enough of its files are read. After that its other files
@@ -218,6 +233,7 @@ threat model describes this repository's code, and every statement in it cites t
    | --------------------- | --------------------------------------------------------- |
    | startup               | all of its files are read                                 |
    | server routes         | all of its files are read                                 |
+   | CI workflow           | all of its files are read                                 |
    | identity check        | all of its files are read                                 |
    | permission and policy | all of its files are read                                 |
    | credential handling   | all of its files are read                                 |
@@ -227,7 +243,7 @@ threat model describes this repository's code, and every statement in it cites t
    | configuration         | 5 of its files are read, or all of them when it has fewer |
    | deployment            | 5 of its files are read, or all of them when it has fewer |
 
-   The roles read in full are where a caller enters, who it is taken to be, what it may do, which
+   The roles read in full are where a caller or an outside event enters, who it is taken to be, what it may do, which
    credentials the product holds and which supplied code it runs. A product has many data-store,
    configuration and deployment files that repeat one pattern (a table per entity, a manifest per
    environment), and the agent reaches the one it needs by following a value from its check. An
@@ -261,7 +277,7 @@ threat model describes this repository's code, and every statement in it cites t
    same way.
 
    A diff scan updates the stored threat model only when a changed file is one it rests on: a file
-   it cites, a file of the product's side with a role the rounds list, architecture
+   it cites, a file of the product's side or a CI workflow with a role the rounds list, architecture
    documentation, or a file with an entry point, an access control or a sensitive operation. A
    role the rounds do not list, or a browser file's, does not count: most files hold one, and a
    gate that opens for most changes gates nothing. A change to a helper the threat model never
@@ -432,9 +448,9 @@ Each packet has one brief. A brief holds:
 
 - **The core:** the packet's most important files, printed with their own line numbers, up to
   50,000 tokens. Seeds come first, then files ranked by their labels: entry points, access control
-  and sensitive operations, and the roles the rounds read in full (startup, server routes,
-  identity check, permission and policy, credential handling, code execution host) when the
-  file's code runs on the product's side. A browser page that defines front-end routes is not
+  and sensitive operations, and the roles the rounds read in full (startup, server routes, CI
+  workflow, identity check, permission and policy, credential handling, code execution host) when
+  the file's code runs on the product's side or it is a CI workflow. A browser page that defines front-end routes is not
   where requests are served, so its role lifts nothing.
 - **The map:** the packet's other labelled files with their labelled functions. Nothing obliges
   the helper to read them.

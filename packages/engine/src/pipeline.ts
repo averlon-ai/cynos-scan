@@ -74,7 +74,13 @@ import {
   type Outcome,
   type ScannedTarget,
 } from './results';
-import { createRuntime, type RuntimeCommand, type RuntimeName, type ScanRuntime } from './runtime';
+import {
+  createRuntime,
+  withScanOutput,
+  type RuntimeCommand,
+  type RuntimeName,
+  type ScanRuntime,
+} from './runtime';
 import type { HostPaths } from './runtime/docker';
 import { PREFLIGHT_KEY, scanReachesScanning, stderrTail } from './sandbox';
 import { exportSarif } from './sarif';
@@ -590,21 +596,20 @@ async function preflight(
     const preflightLayout = runtime.layout(config.stage, config.project, 'preflight');
     prepareWorkspace(preflightLayout.workspace);
     writeRunFiles(config, preflightLayout, runtime, inputs);
-    const result = await scanReachesScanning(
-      runtime.scanCommand(
-        preflightLayout,
-        {
-          ...scanOptions(config, undefined, false, inputs),
-          // The plugin the scan will run with, if its knowledge base is built.
-          plugin: keys.buildsBase,
-          mock: false,
-          interactive: false,
-        },
-        'preflight',
-        PREFLIGHT_KEY
-      ),
-      runtime,
-      io.signal
+    const command = runtime.scanCommand(
+      preflightLayout,
+      {
+        ...scanOptions(config, undefined, false, inputs),
+        // The plugin the scan will run with, if its knowledge base is built.
+        plugin: keys.buildsBase,
+        mock: false,
+        interactive: false,
+      },
+      'preflight',
+      PREFLIGHT_KEY
+    );
+    const result = await withScanOutput(command, () =>
+      scanReachesScanning(command, runtime, io.signal)
     );
     if (!result.reached)
       throw new Error(
@@ -1029,20 +1034,22 @@ async function runUpstreamScan(
   io.log(`Starting ${config.dryRun ? 'CLI configuration validation' : 'security scan'}.`);
   // upstream takes the terminal now: a live display must let go of it first.
   if (config.interactive) io.progress?.({ type: 'handoff', phase: 'scan' });
-  const scannerRun = await runScan({
-    command,
-    runtime,
-    stage: config.stage,
-    // A shared state dir holds other scans' sessions: count only this scan dir's.
-    usage: layout.privateState
-      ? { state: layout.stateDir }
-      : { state: join(layout.stateDir, 'codex-home'), cwd: layout.scanDir },
-    verbose: config.verbose,
-    interactive: config.interactive,
-    log: io.log,
-    ...(io.progress ? { progress: (event: ScanEvent) => io.progress?.(event) } : {}),
-    ...(io.signal ? { signal: io.signal } : {}),
-  });
+  const scannerRun = await withScanOutput(command, () =>
+    runScan({
+      command,
+      runtime,
+      stage: config.stage,
+      // A shared state dir holds other scans' sessions: count only this scan dir's.
+      usage: layout.privateState
+        ? { state: layout.stateDir }
+        : { state: join(layout.stateDir, 'codex-home'), cwd: layout.scanDir },
+      verbose: config.verbose,
+      interactive: config.interactive,
+      log: io.log,
+      ...(io.progress ? { progress: (event: ScanEvent) => io.progress?.(event) } : {}),
+      ...(io.signal ? { signal: io.signal } : {}),
+    })
+  );
   io.progress?.({ type: 'usage', source: 'scan', tokens: scannerRun.usage });
 
   // The outcome, by upstream's rules, from the validated reports.

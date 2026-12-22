@@ -55,6 +55,12 @@ CYNOS_SCAN_MOCK=1 "${cli[@]}" scan "$fixture" --runtime "$runtime" --headless --
 node -e '
   const result = JSON.parse(require("fs").readFileSync(process.argv[1], "utf8"));
   if (!result.scanId) throw new Error("the mock scan returned no scan id");
+  if (result.runtime === "docker" && process.platform === "darwin") {
+    // A mock can succeed on a Mac bind mount even when concurrent sandboxes would fail.
+    const { command } = require(result.runDir + "/run.json");
+    if (!command.includes("--volumes-from")) throw new Error("scan skipped the output volume");
+    require("fs").accessSync(result.scanDir + "/scan-manifest.json");
+  }
   console.log(`scan ${result.scanId}: ${result.scanStatus}`);
 ' "$work/scan.json"
 

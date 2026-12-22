@@ -64,6 +64,7 @@ import type { FileRow } from './inventory';
 import { choice, noul, type Answers } from './jev';
 import {
   ARCHITECTURE_ROLES,
+  CI_WORKFLOW_ROLE,
   CODE_EXECUTION_HOST_ROLE,
   CONFIGURATION_ROLE,
   CREDENTIAL_HANDLING_ROLE,
@@ -74,7 +75,7 @@ import {
   PERMISSION_POLICY_ROLE,
   rolesOf,
   runsIn,
-  runsOnServer,
+  inArchitecture,
   RUNS_IN_SERVER,
   SERVER_ROUTES_ROLE,
   STARTUP_ROLE,
@@ -1382,11 +1383,11 @@ function checkRefusal(
  * and the rounds that end early, leave the later ones unread. Which files are read is the
  * reviewer's choice, and no prompt names a number.
  *
- *   startup, server routes,      every file. Each is where a caller enters, who it is taken to
- *   identity check, permission   be, what it may do, which credentials the product holds, or
- *   and policy, credential       which supplied code it runs: a threat model that skips one of
- *   handling, code execution     them misses a boundary
- *   host
+ *   startup, server routes, CI   every file. Each is where a caller or an outside event
+ *   workflow, identity check,    enters, who it is taken to be, what it may do, which
+ *   permission and policy,       credentials the product holds, or which supplied code it runs:
+ *   credential handling, code    a threat model that skips one of them misses a boundary
+ *   execution host
  *   outbound client              OUTBOUND_CLIENT_SHARE of its files. Mostly one client per
  *                                outside system, and one client says little of another
  *                                system's, so the review reads half and not a handful
@@ -1405,6 +1406,7 @@ function checkRefusal(
 const COVERING: Partial<Record<ArchitectureRole, (files: number) => number>> = {
   [STARTUP_ROLE]: files => files,
   [SERVER_ROUTES_ROLE]: files => files,
+  [CI_WORKFLOW_ROLE]: files => files,
   [IDENTITY_CHECK_ROLE]: files => files,
   [PERMISSION_POLICY_ROLE]: files => files,
   [CREDENTIAL_HANDLING_ROLE]: files => files,
@@ -1432,16 +1434,18 @@ export interface RoleFile extends FileToRead {
 }
 
 /**
- * The files the rounds list: the labelled files (labels.ts) whose code runs on the product's side
- * and that hold a listed role (LISTED_ROLES), by their most central role and then by path, each
+ * The files the rounds list: the labelled files (labels.ts) whose code runs on the product's side,
+ * or that are CI workflows, and that hold a listed role (LISTED_ROLES), by their most central role and then by path, each
  * with its lines to read. An update's are the changed ones.
  *
  * Roles are the file sweep's answers about a whole file, one per role, so the set is the
- * architecture's own: where the product starts, takes requests, decides who a caller is and what
- * it may do, keeps credentials, runs supplied code, reads its settings, is deployed, stores data
- * and reaches other systems. A file of several roles is one file, listed once and counted toward
- * each. Code that runs in a browser or only while the product is built is in the map and not here,
- * whatever its roles: a front-end router is not where requests are served. A file with only an
+ * architecture's own: where the product starts, takes requests or outside events, decides who a
+ * caller is and what it may do, keeps credentials, runs supplied code, reads its settings, is
+ * deployed, stores data and reaches other systems. A file of several roles is one file, listed
+ * once and counted toward each. Code that runs in a browser or only while the product is built is
+ * in the map and not here, whatever its roles: a front-end router is not where requests are
+ * served. A CI workflow is the exception: it runs while the product is built, on events an outside
+ * party sends (roles.ts inArchitecture). A file with only an
  * entry point or a sensitive operation is in the map and not here either: most files of a server
  * have one, and a helper reviews each of them.
  */
@@ -1452,7 +1456,7 @@ export function roleFilesToRead(input: AgentInput): RoleFile[] {
   const order = new Map<string, number>(LISTED_ROLES.map((role, i) => [role, i]));
   return labelledFiles(input)
     .filter(path => input.scope?.has(path) ?? true)
-    .filter(path => runsOnServer(input.roles.get(path)))
+    .filter(path => inArchitecture(input.roles.get(path)))
     .flatMap(path => {
       const roles = rolesOf(input.roles.get(path)).filter(role => LISTED_ROLES.includes(role));
       const row = rowOf.get(path);

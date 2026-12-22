@@ -1,5 +1,24 @@
 # Changelog
 
+## 0.3.4 - 2026-12-22
+
+### Added
+
+- A scan's knowledge base reviews CI and CD pipelines: GitHub Actions workflows and local actions, GitLab CI, Jenkins, CircleCI, Azure Pipelines and others. A pipeline runs on events an outside party can send, such as a pull request or a comment, and often with the repository's secrets, but its files were left out of the threat model, so a scan could miss an injection in one.
+
+### Changed
+
+- Scans run `@openai/codex-security` 0.12.1 (was 0.9.1), with Codex 0.172.0 (was 0.167.0). The first Docker scan after upgrading prepares a new image; `cynos doctor --runtime docker --fix` does it ahead of time.
+- Files in a tracked `build/` directory are reviewed as source. A configuration, data or SQL file over 1,000 lines is reviewed too when it has a role in the architecture, such as a long release pipeline or a Helm chart's values; before, its length alone left it out.
+- The first scan of a repository after upgrading asks the knowledge base's questions of every file again, so it takes longer and costs more than the ones after it.
+
+### Fixed
+
+- A Docker scan on a Mac no longer fails now and then because Codex's sandbox could not start. Each scan writes its results to a Docker volume of its own, and they are copied to the run directory when the scan ends, including after a failure or cancellation. If the copy fails, the error names the container that holds them.
+- A scan no longer ends early, with "The latest saved scan draft is incomplete", when its lead agent writes a progress line in a reply of its own.
+- Building the knowledge base sends Cynos at most 50 file and function questions at once (a diff scan could send 96), and requests that fail together no longer all retry at the same moment.
+- `cynos debug bundle` leaves out SQLite's rollback journals, as it does the databases they belong to.
+
 ## 0.3.3 - 2026-12-09
 
 ### Added

@@ -59,11 +59,13 @@ import {
   type Questions,
 } from '../knowledge-base/jev';
 import {
+  backoff,
   CynosChat,
   CynosDecisions,
   decisionAnswers,
   decisionCost,
   decisionRequest,
+  MAX_DECISIONS_IN_FLIGHT,
   type Decision,
   type DecisionRequest,
 } from '../knowledge-base/cynos';
@@ -326,13 +328,25 @@ describe('cynos decisions', () => {
       if (urls.length === 1) return new Response('slow down', { status: 429 });
       return new Response(JSON.stringify(decisionFor(body, () => yes(1))));
     };
-    const client = new CynosDecisions('sk-cynos-test', 5, fetchImpl, async () => {});
+    const slept: number[] = [];
+    const client = new CynosDecisions('sk-cynos-test', 5, fetchImpl, async ms => {
+      slept.push(ms);
+    });
     expect(await client.decide({ content: 'x' }, { q: asked() })).toEqual({ q: yes(1) });
     expect(urls).toEqual([`${BASE_URL}/decisions`, `${BASE_URL}/decisions`]);
+    // The first backoff is 2 s, jittered into its upper half.
+    expect(slept.length).toBe(1);
+    expect(slept[0]).toBeGreaterThanOrEqual(1000);
+    expect(slept[0]).toBeLessThanOrEqual(2000);
     expect(authorizations).toEqual(['Bearer sk-cynos-test', 'Bearer sk-cynos-test']);
     expect(bodies[0]?.['model']).toBe(JEV);
     expect(client.calls).toBe(1);
     expect(client.cost).toBeCloseTo(1000 * 4.2e-8, 12);
+  });
+
+  it('waits a random time in the upper half of each doubled backoff', () => {
+    expect([0, 0.5, 1].map(r => backoff(0, 2000, () => r))).toEqual([1000, 1500, 2000]);
+    expect([0, 1].map(r => backoff(3, 2000, () => r))).toEqual([8000, 16_000]);
   });
 
   it('makes no call once the run is stopped, and retries none the stop cut short', async () => {
@@ -444,12 +458,98 @@ describe('cynos decisions', () => {
     const items = Array.from({ length: 40 }, (_, i): [string, unknown] => [`f${i}`, 'x']);
     await expect(askMany(capped, items, { q: asked() })).rejects.toBeInstanceOf(CostCapReached);
   });
+
+  it("holds the build's Jev requests in flight to the cap, however many askMany calls run together", async () => {
+    // Six askMany calls at once, as a diff build makes them: 16 each would be 96 in flight.
+    let inFlight = 0;
+    let peak = 0;
+    const answer = fakeFetch((_, body) => decisionFor(body, () => yes(1)));
+    const fetchImpl = async (url: string, init: RequestInit): Promise<Response> => {
+      peak = Math.max(peak, ++inFlight);
+      await pause(1);
+      inFlight -= 1;
+      return answer(url, init);
+    };
+    const client = new CynosDecisions('k', 5, fetchImpl, async () => {});
+    const calls = Array.from({ length: 6 }, (_, call) =>
+      askMany(
+        client,
+        Array.from({ length: 20 }, (_, i): [string, unknown] => [
+          `f${i}`,
+          `call ${call} item ${i}`,
+        ]),
+        { q: asked() }
+      )
+    );
+    const results = await Promise.all(calls);
+    expect(results.map(r => [r.answers.size, r.failed])).toEqual(Array(6).fill([20, 0]));
+    expect(peak).toBe(MAX_DECISIONS_IN_FLIGHT);
+  });
+
+  /** A fetch whose decisions wait until `release`, except for the `content: 'cached'` state. */
+  function heldFetch(usage = { input_tokens: 1000, output_tokens: 0 }) {
+    const held: (() => void)[] = [];
+    let sent = 0;
+    const fetchImpl = async (_: string, init: RequestInit): Promise<Response> => {
+      sent += 1;
+      const body = JSON.parse(String(init.body)) as Record<string, unknown>;
+      if (!JSON.stringify(body).includes('"cached"')) await new Promise<void>(r => held.push(r));
+      return new Response(JSON.stringify({ ...decisionFor(body, () => yes(1)), usage }));
+    };
+    return {
+      fetchImpl,
+      sent: () => sent,
+      release: () => held.splice(0).forEach(r => r()),
+    };
+  }
+
+  it('gives a stored answer while every request slot is taken', async () => {
+    const dir = mkdtempSync(join(tmpdir(), 'kb-slots-'));
+    const fetch = heldFetch();
+    const client = new CynosDecisions('k', 5, fetch.fetchImpl, async () => {});
+    client.cache = new AnswerCache(join(dir, 'answers.jsonl'));
+    await client.decide({ content: 'cached' }, { q: asked() });
+    const waiting = Array.from({ length: MAX_DECISIONS_IN_FLIGHT + 1 }, (_, i) =>
+      client.decide({ content: `held ${i}` }, { q: asked() })
+    );
+    await pause(1);
+    // One call for the stored answer, the cap's worth in flight, and one waiting for a slot.
+    expect(fetch.sent()).toBe(1 + MAX_DECISIONS_IN_FLIGHT);
+    expect(await client.decide({ content: 'cached' }, { q: asked() })).toEqual({ q: yes(1) });
+    fetch.release();
+    await pause(1);
+    fetch.release();
+    await Promise.all(waiting);
+    rmSync(dir, { recursive: true, force: true });
+  });
+
+  it('sends none of the requests waiting for a slot once the calls ahead reach the cost cap', async () => {
+    // 250,000 input tokens a call is about a cent, past the cap of a cent.
+    const fetch = heldFetch({ input_tokens: 250_000, output_tokens: 0 });
+    const client = new CynosDecisions('k', 0.01, fetch.fetchImpl, async () => {});
+    const decided = Promise.allSettled(
+      Array.from({ length: MAX_DECISIONS_IN_FLIGHT + 10 }, (_, i) =>
+        client.decide({ content: `item ${i}` }, { q: asked() })
+      )
+    );
+    await pause(1);
+    fetch.release();
+    const results = await decided;
+    expect(fetch.sent()).toBe(MAX_DECISIONS_IN_FLIGHT);
+    expect(results.filter(r => r.status === 'fulfilled').length).toBe(MAX_DECISIONS_IN_FLIGHT);
+    const refused = results.filter(r => r.status === 'rejected');
+    expect(refused.length).toBe(10);
+    for (const r of refused) expect(r.reason).toBeInstanceOf(CostCapReached);
+  });
 });
 
 describe('inventory', () => {
   it.each([
     ['app/views.py', 'def f(): pass', 'code'],
     ['node_modules/x/index.js', 'x', 'skip'],
+    // A tracked build/ is source: pipelines, build scripts, even product code.
+    ['build/azure-pipelines/product-build.yml', 'trigger: none', 'config'],
+    ['internal/execute/build/orchestrator.go', 'package build', 'code'],
     ['static/js/app.min.js', 'x', 'skip'],
     ['tests/test_views.py', 'x', 'test'],
     ['src/app.test.ts', 'x', 'test'],
@@ -535,7 +635,7 @@ describe('inventory', () => {
 describe('code graph', () => {
   const plan: DockerGraphPlan = {
     name: 'cs-test-knowledge-base',
-    image: 'cynos-scan-scanner:0.9.1',
+    image: 'cynos-scan-scanner:0.12.1',
     actionRoot: '/action',
     project: '/workspace/repository',
     home: '/stage/knowledge-base/graph',
